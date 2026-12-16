@@ -1,17 +1,12 @@
-# progress.py — Unified Progress Tracker
-# Merges quiz session tracking with timetable tracking
-# Written from scratch — no database library, plain JSON only
-#
-# save_session(subject, summary)
-# save_timetable(), get_timetable(), mark_task_complete(), etc.
-# Dashboard calls: get_weak_topics(), get_scores_by_subject(), get_streak(), etc.
+# Progress store: quiz sessions, weak topics and timetables in one JSON file.
+# Read by the dashboard, the rule engine and the rescheduler.
 
 import json
 import os
 from datetime import date, datetime, timedelta
 
 # Single shared file for the whole project
-DATA_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "progress.json")
+DATA_FILE = os.environ.get("STUDYCHINGU_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.json"))
 
 WEAK_THRESHOLD   = 60
 STRONG_THRESHOLD = 80
@@ -78,7 +73,7 @@ def get_all_sessions():
 
 def get_weak_topics(top_n=5):
     """
-    Used by: progress page AND Person C's timetable agent.
+    Used by the progress page and the timetable agent.
     """
     data = _load()
     sorted_topics = sorted(
@@ -326,17 +321,17 @@ def get_agent_recommendation() -> str:
         d    = deadlines[0]
         weak_names = [w[0].lower() for w in weak]
         if d["subject"].lower() in weak_names:
-            return (f"⚠️ You have a {d['type']} in {d['subject']} in {d['days_away']} day(s) "
+            return (f"You have a {d['type']} in {d['subject']} in {d['days_away']} day(s) "
                     f"and quiz data flags it as weak. Today's plan will prioritise this heavily.")
-        return (f"📅 {d['subject']} {d['type']} is in {d['days_away']} day(s). "
+        return (f"{d['subject']} {d['type']} is in {d['days_away']} day(s). "
                 f"Your timetable has been adjusted to reflect this deadline.")
 
     if weak:
         names = ", ".join(w[0] for w in weak[:2])
-        return (f"📉 Quiz data shows you're struggling with {names}. "
+        return (f"Quiz data shows you're struggling with {names}. "
                 f"Your next timetable will allocate extra time here.")
 
     if streak >= 3:
-        return f"🔥 {streak}-day streak! Keep it up — consistency is the key to exam success."
+        return f"{streak}-day streak. Keep going."
 
-    return "✅ All caught up! Upload notes or run a quiz to let the agent help you plan smarter."
+    return "All caught up. Take a quiz so the planner knows what to prioritise."

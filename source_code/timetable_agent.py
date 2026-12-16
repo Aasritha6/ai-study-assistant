@@ -1,30 +1,13 @@
-"""
-timetable_agent.py — Hybrid CSP + LLM Timetable Agent (Person C)
+"""Builds a study timetable.
 
-TRUE HYBRID ARCHITECTURE — algorithm and LLM each do what they're good at:
-
-  ALGORITHM (Python, no LLM):
-    - Priority scoring via forward chaining rule engine (rule_engine.py)
-    - Time allocation proportional to rule-engine priority score
-    - Multiple free slot support (e.g. 9–11am AND 3–5pm)
-    - Greedy CSP block placement with automatic breaks
-    - Subject splitting across multiple slots
-
-  LLM (Groq — llama-3.3-70b-versatile):
-    - Writes the specific study TASK for each block
-    - Adds targeted advice for weak topics
-    - LLM never touches times, durations, or subject order — algorithm owns all of that
-
-  WEEKLY MODE (updated):
-    - Each day has its own independently configured time slots and subjects
-    - Rule engine re-runs per day so urgency increases as exam approaches
-    - Per-day slots passed as a dict: { "2026-05-02": ["09:00-11:00", ...], ... }
-
-  RULE ENGINE INTEGRATION:
-    - calculate_priority_score() is REMOVED — rule_engine.run_inference() replaces it
-    - rank_subjects() is REMOVED — rule_engine.working_memory_to_ranked() replaces it
-    - The working memory from the rule engine carries fired-rule reasons into blocks
-    - Agent override (quiz data beats self-report) is enforced inside the rule engine
+1. rule_engine ranks subjects and gives each a priority score.
+2. allocate_time splits the free minutes in proportion to those scores
+   (min 20 min per subject, max 60% of the day for one subject).
+3. build_time_blocks places 50-minute study blocks into the free slots
+   greedily, adding a 10-minute break after 50 minutes of study and a
+   20-minute one after 100, and splitting a subject across slots if needed.
+4. The LLM only writes what to do in each block. It never changes times,
+   durations or order; if the API fails the plain schedule is shown.
 """
 
 import os
@@ -37,7 +20,7 @@ from rule_engine import run_inference, working_memory_to_ranked
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PRIORITY SCORING — now fully delegated to the rule engine
+# PRIORITY SCORING
 # ─────────────────────────────────────────────────────────────────────────────
 
 def score_and_rank_subjects(subject_entries: list) -> tuple:
@@ -70,15 +53,16 @@ def allocate_time(ranked_subjects: list, total_available_mins: float) -> list:
             s["allocated_mins"] = max(20, round(per / 5) * 5)
         return ranked_subjects
 
+    cap = int(max_mins // 15) * 15  # round the cap down, or rounding can push past 60%
     for s in ranked_subjects:
         raw = (s["score"] / total_score) * total_available_mins
-        s["allocated_mins"] = max(20, round(min(raw, max_mins) / 15) * 15)
+        s["allocated_mins"] = max(20, min(round(raw / 15) * 15, cap))
 
     return ranked_subjects
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PHASE 1 — CSP BLOCK BUILDER
+# BLOCK BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
 
 STUDY_CHUNK_MINS = 50
@@ -99,7 +83,7 @@ def _parse_slot(slot_str: str) -> tuple:
 
 def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
     """
-    PHASE 1 — Greedy CSP scheduler with multiple free slot support.
+    Greedy scheduler over one or more free slots.
     free_slots: list of strings like ['09:00-11:00', '14:00-16:00']
     """
     parsed_slots = []
@@ -139,6 +123,7 @@ def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
 
     for (slot_start, slot_end) in parsed_slots:
         cursor = slot_start
+        consecutive_study = 0  # a gap between slots counts as rest
 
         blocks.append({
             "start":         _fmt(slot_start),
@@ -210,7 +195,7 @@ def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PHASE 2 — GROQ PERSONALISATION
+# LLM: WHAT TO DO IN EACH BLOCK
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _build_prompt(blocks: list, weak_topics: list) -> str:
@@ -299,12 +284,12 @@ def personalise_with_llm(blocks: list, api_key: str) -> str:
                 )
         return (
             "\n".join(lines) +
-            f"\n\n> ⚠️ Groq unavailable: {e}. Showing algorithm output only."
+            f"\n\n> LLM unavailable ({e}); showing the plain schedule."
         )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# WEEKLY MODE — updated to support per-day slots and subjects
+# WEEKLY MODE (each day has its own slots and subjects)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_weekly_plan(
@@ -387,7 +372,6 @@ def generate_timetable(
     """
     if mode == "weekly" and exam_date:
         if daily_config:
-            # New per-day configuration
             markdown, all_blocks, wm = build_weekly_plan(daily_config, exam_date, api_key)
             # Flatten blocks for parse_blocks_to_tasks compatibility
             flat_blocks = []
@@ -395,7 +379,7 @@ def generate_timetable(
                 flat_blocks.extend(day_blocks)
             return markdown, flat_blocks, wm
         else:
-            # Fallback: same config every day (old behaviour)
+            # same slots and subjects every day
             ranked_subjects, wm = score_and_rank_subjects(subject_entries)
             blocks = []
             today = date.today()
@@ -411,7 +395,6 @@ def generate_timetable(
                 blocks.extend(day_blocks)
             return output, blocks, wm
     else:
-        # Daily mode — unchanged
         ranked_subjects, wm = score_and_rank_subjects(subject_entries)
         blocks   = build_time_blocks(ranked_subjects, free_slots)
         markdown = personalise_with_llm(blocks, api_key)

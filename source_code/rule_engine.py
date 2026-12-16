@@ -1,27 +1,15 @@
-"""
-rule_engine.py — Forward Chaining Rule Engine (Person C)
+"""Forward-chaining rule engine that decides how much study time each subject gets.
 
-Directly implements Unit 5: Reasoning Fundamentals — Forward Chaining.
-
-HOW IT WORKS:
-  1. Facts are loaded from progress.json (Unit 4: Knowledge Base)
-  2. Rules are defined as condition → action pairs (Production Rules)
-  3. The engine fires rules in order, adding new facts to the working memory
-  4. Final working memory contains derived conclusions used by the timetable agent
-
-This is a simplified Rete-style forward chaining engine.
-Each rule checks a condition over the fact base and asserts new facts if true.
-
-In the viva, say:
-  "The agent uses a forward chaining inference engine. Facts from the knowledge
-   base — quiz scores, deadlines, weak topics — are matched against production
-   rules. When a rule fires, it asserts new facts into working memory, which
-   downstream rules can use. This is the classic CLIPS-style forward chaining
-   architecture described in Russell & Norvig."
+Facts come from the progress store (quiz averages, weak topics, deadlines) and
+from what the student enters (level, preparedness, deadline). Each rule checks
+its condition against working memory and, if it fires, asserts new facts there,
+mainly a time multiplier. Later rules can read facts asserted by earlier ones
+(rule_cascade_critical needs both CRITICAL and is_weak). Every firing is logged
+so the UI can show why a subject was ranked where it was.
 """
 
 from datetime import date
-from progress import get_weak_topics, get_average_score, get_upcoming_deadlines
+from progress import get_average_score, get_upcoming_deadlines
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -49,7 +37,7 @@ class WorkingMemory:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PRODUCTION RULES — each rule is: IF condition THEN assert new fact
-# These map directly to Unit 5: Reasoning with Horn Clauses
+# Each rule is IF condition THEN assert facts (a Horn clause).
 # Each rule is a Horn clause: body → head
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -180,15 +168,11 @@ def rule_cascade_critical(wm: WorkingMemory, subject: str):
 def run_inference(subjects: list) -> WorkingMemory:
     wm = WorkingMemory()
 
-    # Phase 1 — assert base facts from knowledge base (progress.json)
-    weak_topics = get_weak_topics()
-    for w in weak_topics:
-        # get_weak_topics() returns (topic_name, wrong_count) tuples
-        wm.assert_fact(f"{w[0]}_quiz_avg", w[1])
-
-    # Phase 2 — fire rules for each subject
     for s in subjects:
         name         = s["subject"]
+        avg = get_average_score(name)
+        if avg is not None:
+            wm.assert_fact(f"{name}_quiz_avg", avg)
         intellect    = s.get("intellect")
         preparedness = s.get("preparedness")
         deadline     = s.get("deadline_obj")
