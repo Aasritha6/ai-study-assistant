@@ -54,6 +54,8 @@ defaults = {
     "fc_flipped": False,
     "doc_name": None,
     "chunks": None,
+    "page_count": 0,
+    "blank_pages": 0,
     "index": None,
     "answer": None,
     "answer_pages": [],
@@ -90,14 +92,21 @@ with st.sidebar:
     uploaded = st.file_uploader("Your notes", type=["pdf", "txt"])
     if uploaded and uploaded.name != st.session_state.doc_name:
         with st.spinner("Reading..."):
-            pages = load_pages(uploaded.name, uploaded.read())
+            pages = load_pages(uploaded.name, uploaded.getvalue())
             chunks = split_into_chunks(pages)
-        st.session_state.update(
-            doc_name=uploaded.name, chunks=chunks, index=BM25(chunks),
-            notes_output="", answer=None, flashcards=[],
-        )
+        if chunks:
+            st.session_state.update(
+                doc_name=uploaded.name, chunks=chunks, index=BM25(chunks),
+                page_count=len(pages), blank_pages=sum(not p.strip() for p in pages),
+                notes_output="", answer=None, flashcards=[],
+            )
+        else:
+            st.error(f"No text found in {uploaded.name}. If it is a scan, run it through an OCR tool first.")
     if st.session_state.chunks:
         st.caption(f"{st.session_state.doc_name} · {len(st.session_state.chunks)} chunks")
+        if st.session_state.blank_pages:
+            st.caption(f"{st.session_state.blank_pages} of {st.session_state.page_count} pages had no text "
+                       "(scanned or blank) and were skipped.")
 
     page = st.radio("Go to", ["Notes", "Ask a doubt", "Quiz", "Flashcards", "Progress", "Timetable"],
                     label_visibility="collapsed")

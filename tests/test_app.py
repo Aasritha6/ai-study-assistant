@@ -3,6 +3,7 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+import fitz
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -102,3 +103,26 @@ def test_timetable_works_without_an_api_key(monkeypatch):
     at.run()
     click(at, "Build timetable")
     assert "| 09:00–09:50 | Biology | 50 min |" in at.session_state["last_timetable"]
+
+
+def pdf(*page_texts):
+    doc = fitz.open()
+    for text in page_texts:
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+    return doc.tobytes()
+
+
+def test_pdf_with_no_text_shows_an_error():
+    at = open_page("Notes")
+    at.sidebar.file_uploader[0].upload("scan.pdf", pdf("", ""), "application/pdf").run()
+    assert any("No text found" in e.value for e in at.error)
+    assert at.session_state["chunks"] is None
+
+
+def test_pdf_with_some_scanned_pages_says_how_many():
+    at = open_page("Notes")
+    at.sidebar.file_uploader[0].upload("mixed.pdf", pdf("Osmosis moves water.", ""), "application/pdf").run()
+    assert not at.error
+    assert any("1 of 2 pages had no text" in c.value for c in at.caption)
