@@ -146,6 +146,7 @@ def save_timetable(target_date: str, tasks: list, mode: str = "daily",
                 "duration_mins":   t.get("duration_mins", 60),
                 "start_time":      t.get("start_time", ""),
                 "task_type":       t.get("task_type", "general_study"),
+                "deadline":        t.get("deadline"),
                 "completed":       False,
                 "rescheduled_from": t.get("rescheduled_from", None)
             }
@@ -287,29 +288,26 @@ def get_completion_rate(days: int = 7) -> list:
 
 
 def get_upcoming_deadlines(days_ahead: int = 14) -> list:
-    data      = _load()
+    """Exams and assignments due soon. Uses the due date saved with each task,
+    not the day the study session is planned for."""
+    due = set()  # the same exam appears once per study session, so use a set
+    for day_data in _load().get("timetables", {}).values():
+        for task in day_data.get("tasks", []):
+            if task.get("task_type") in ("exam", "assignment") and task.get("deadline"):
+                due.add((task["deadline"], task["subject"], task["task_type"]))
+
     deadlines = []
-    today     = date.today()
-
-    for date_str, day_data in data.get("timetables", {}).items():
-        try:
-            task_date = date.fromisoformat(date_str)
-        except ValueError:
-            continue
-        days_away = (task_date - today).days
+    for due_str, subject, task_type in sorted(due):
+        due_date  = date.fromisoformat(due_str)
+        days_away = (due_date - date.today()).days
         if 0 <= days_away <= days_ahead:
-            for task in day_data.get("tasks", []):
-                if task.get("task_type") in ("exam", "assignment"):
-                    urgency = "red" if days_away <= 2 else ("amber" if days_away <= 7 else "green")
-                    deadlines.append({
-                        "subject":   task["subject"],
-                        "type":      task["task_type"].title(),
-                        "date":      task_date.strftime("%d %b"),
-                        "days_away": days_away,
-                        "urgency":   urgency
-                    })
-
-    return sorted(deadlines, key=lambda x: x["days_away"])[:5]
+            deadlines.append({
+                "subject":   subject,
+                "type":      task_type.title(),
+                "date":      due_date.strftime("%d %b"),
+                "days_away": days_away,
+            })
+    return deadlines[:5]
 
 
 def get_agent_recommendation() -> str:

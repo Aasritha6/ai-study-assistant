@@ -25,7 +25,7 @@ from prompts import DOUBT_PROMPT, FLASHCARD_PROMPT, NOTE_MAKER_PROMPT, QUIZ_PROM
 from quiz_engine import QuizEngine  # noqa: E402
 from retrieval import BM25, format_context, load_pages, spread_sample, split_into_chunks  # noqa: E402
 from timetable_agent import (  # noqa: E402
-    build_time_blocks, generate_timetable, parse_blocks_to_tasks, score_and_rank_subjects,
+    build_weekly_plan, generate_timetable, parse_blocks_to_tasks,
 )
 
 st.set_page_config(page_title="StudyChingu", layout="wide")
@@ -330,7 +330,7 @@ elif page == "Timetable":
                 slots.pop(i)
                 st.rerun()
 
-    def subject_editor(entries: list, key: str) -> None:
+    def subject_editor(entries: list, key: str, day: date, due: date) -> None:
         name = st.text_input("Subject", key=f"name_{key}", placeholder="e.g. Physics")
         kind = st.selectbox("Type", ["General Study", "Assignment", "Exam"], key=f"kind_{key}")
         level = prep = deadline = None
@@ -338,7 +338,7 @@ elif page == "Timetable":
             level = st.select_slider("Your level", ["Weak", "Average", "Strong"], "Average", key=f"lvl_{key}").lower()
         else:
             prep = st.slider("How prepared are you? (1-10)", 1, 10, 5, key=f"prep_{key}")
-            deadline = st.date_input("Due", date.today() + timedelta(days=3), min_value=date.today(), key=f"due_{key}")
+            deadline = st.date_input("Due", due, min_value=day, key=f"due_{key}")
         if st.button("Add subject", key=f"addsub_{key}") and name.strip():
             entries.append({
                 "subject": name.strip(),
@@ -368,9 +368,8 @@ elif page == "Timetable":
                 st.markdown("**Free time**")
                 slot_editor(st.session_state.free_slots, "day")
                 st.markdown("**Subjects**")
-                subject_editor(st.session_state.subject_entries, "day")
+                subject_editor(st.session_state.subject_entries, "day", date.today(), date.today() + timedelta(days=3))
                 ready = bool(st.session_state.free_slots and st.session_state.subject_entries)
-                exam_date = None
             else:
                 exam_date = st.date_input("Exam date", date.today() + timedelta(days=7),
                                           min_value=date.today() + timedelta(days=1))
@@ -380,26 +379,24 @@ elif page == "Timetable":
                     cfg = cfg_all.setdefault(str(day), {"subject_entries": [], "free_slots": []})
                     with st.expander(day.strftime("%A %d %b"), expanded=i == 0):
                         slot_editor(cfg["free_slots"], str(day))
-                        subject_editor(cfg["subject_entries"], str(day))
+                        subject_editor(cfg["subject_entries"], str(day), day, exam_date)
                 ready = any(c["free_slots"] and c["subject_entries"] for c in cfg_all.values())
 
             if st.button("Build timetable", type="primary", use_container_width=True,
                          disabled=not (ready and api_key)):
                 with st.spinner("Ranking subjects and scheduling..."):
                     if mode == "One day":
-                        markdown, blocks, wm = generate_timetable(
-                            st.session_state.subject_entries, st.session_state.free_slots, "daily", api_key)
+                        markdown, blocks, fired_rules = generate_timetable(
+                            st.session_state.subject_entries, st.session_state.free_slots, api_key)
                         save_timetable(str(date.today()), parse_blocks_to_tasks(blocks), "daily")
                     else:
-                        markdown, blocks, wm = generate_timetable(
-                            [], [], "weekly", api_key, exam_date=exam_date,
-                            daily_config=st.session_state.weekly_day_config)
-                        for day_str, cfg in st.session_state.weekly_day_config.items():
-                            if cfg["subject_entries"] and cfg["free_slots"] and not get_timetable(day_str).get("tasks"):
-                                ranked, _ = score_and_rank_subjects(cfg["subject_entries"])
-                                save_timetable(day_str, parse_blocks_to_tasks(build_time_blocks(ranked, cfg["free_slots"])), "weekly")
+                        markdown, blocks_by_day, fired_rules = build_weekly_plan(
+                            st.session_state.weekly_day_config, exam_date, api_key)
+                        for day_str, blocks in blocks_by_day.items():
+                            if not get_timetable(day_str).get("tasks"):
+                                save_timetable(day_str, parse_blocks_to_tasks(blocks), "weekly")
                 st.session_state.last_timetable = markdown
-                st.session_state.fired_rules = wm.fired_rules if wm else []
+                st.session_state.fired_rules = fired_rules
 
         with result:
             if st.session_state.last_timetable:

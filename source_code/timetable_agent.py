@@ -23,13 +23,13 @@ from rule_engine import run_inference, working_memory_to_ranked
 # PRIORITY SCORING
 # ─────────────────────────────────────────────────────────────────────────────
 
-def score_and_rank_subjects(subject_entries: list) -> tuple:
+def score_and_rank_subjects(subject_entries: list, on_date: date = None) -> tuple:
     """
     Run the forward chaining rule engine over all subjects and return:
       - ranked_subjects : list of subject dicts with 'score' and 'reasons' populated
       - working_memory  : the WorkingMemory object (for UI display of fired rules)
     """
-    wm = run_inference(subject_entries)
+    wm = run_inference(subject_entries, on_date)
     ranked = working_memory_to_ranked(subject_entries, wm)
     return ranked, wm
 
@@ -114,6 +114,7 @@ def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
                 "duration_mins": chunk_size,
                 "task_type":     s.get("task_type", "general_study"),
                 "reasons":       s.get("reasons", ""),
+                "deadline":      s.get("deadline"),
             })
             remaining -= chunk_size
 
@@ -152,6 +153,7 @@ def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
                         "duration_mins": mins_left,
                         "task_type":     chunk["task_type"],
                         "reasons":       chunk["reasons"],
+                        "deadline":      chunk["deadline"],
                     })
                     cursor = partial_end
                     consecutive_study += mins_left
@@ -186,6 +188,7 @@ def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
                 "duration_mins": dur,
                 "task_type":     chunk["task_type"],
                 "reasons":       chunk["reasons"],
+                "deadline":      chunk["deadline"],
             })
             cursor = block_end
             consecutive_study += dur
@@ -306,16 +309,16 @@ def build_weekly_plan(
         "free_slots": [...]         # time slots for that specific day
       }
 
-    The rule engine re-runs per day so urgency correctly increases
-    as the exam date approaches.
+    The rule engine runs once per day with that day's date, so urgency
+    rises as a deadline gets closer.
 
-    Returns (full_markdown, all_blocks_by_date, last_working_memory)
+    Returns (full_markdown, all_blocks_by_date, fired_rules)
     """
     today     = date.today()
     days_left = max((exam_date - today).days, 1)
     output    = ""
     all_blocks = {}
-    last_wm    = None
+    fired_rules = []
 
     for i in range(days_left):
         current_day = today + timedelta(days=i)
@@ -332,9 +335,9 @@ def build_weekly_plan(
             output += f"\n## {day_label}\n\n_No subjects or slots configured for this day._\n"
             continue
 
-        # Rule engine runs fresh per day — urgency grows as exam approaches
-        ranked_subjects, wm = score_and_rank_subjects(day_subjects)
-        last_wm = wm
+        ranked_subjects, wm = score_and_rank_subjects(day_subjects, current_day)
+        for r in wm.fired_rules:
+            fired_rules.append({"rule": r["rule"], "reason": f"{day_label}: {r['reason']}"})
 
         blocks = build_time_blocks(ranked_subjects, day_slots)
         all_blocks[date_str] = blocks
@@ -343,72 +346,37 @@ def build_weekly_plan(
         output += personalise_with_llm(blocks, api_key)
         output += "\n"
 
-    return output, all_blocks, last_wm
+    return output, all_blocks, fired_rules
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# MAIN ENTRY POINT
+# ONE-DAY MODE
 # ─────────────────────────────────────────────────────────────────────────────
 
-def generate_timetable(
-    subject_entries: list,
-    free_slots: list,
-    mode: str,
-    api_key: str,
-    exam_date: date = None,
-    daily_config: dict = None,
-) -> tuple:
+def generate_timetable(subject_entries: list, free_slots: list, api_key: str) -> tuple:
     """
-    Full pipeline:
-      1. Run forward chaining rule engine → ranked subjects + working memory
-      2. Feed ranked subjects into CSP block builder → time blocks
-      3. Feed blocks into Groq → personalised markdown timetable
+    Plan today:
+      1. rule engine ranks the subjects
+      2. greedy scheduler turns the ranking and free slots into time blocks
+      3. the LLM suggests what to do in each block
 
-    For weekly mode, pass daily_config (dict of date → {subject_entries, free_slots}).
-    If daily_config is not provided in weekly mode, falls back to using the same
-    subject_entries and free_slots for every day (old behaviour).
-
-    Returns (markdown_string, blocks, working_memory).
+    Returns (markdown_string, blocks, fired_rules).
     """
-    if mode == "weekly" and exam_date:
-        if daily_config:
-            markdown, all_blocks, wm = build_weekly_plan(daily_config, exam_date, api_key)
-            # Flatten blocks for parse_blocks_to_tasks compatibility
-            flat_blocks = []
-            for day_blocks in all_blocks.values():
-                flat_blocks.extend(day_blocks)
-            return markdown, flat_blocks, wm
-        else:
-            # same slots and subjects every day
-            ranked_subjects, wm = score_and_rank_subjects(subject_entries)
-            blocks = []
-            today = date.today()
-            days_left = max((exam_date - today).days, 1)
-            output = ""
-            for i in range(days_left):
-                current_day = today + timedelta(days=i)
-                day_label   = current_day.strftime("%A, %d %B")
-                day_blocks  = build_time_blocks(ranked_subjects, free_slots)
-                output += f"\n## {day_label}\n\n"
-                output += personalise_with_llm(day_blocks, api_key)
-                output += "\n"
-                blocks.extend(day_blocks)
-            return output, blocks, wm
-    else:
-        ranked_subjects, wm = score_and_rank_subjects(subject_entries)
-        blocks   = build_time_blocks(ranked_subjects, free_slots)
-        markdown = personalise_with_llm(blocks, api_key)
-        return markdown, blocks, wm
+    ranked_subjects, wm = score_and_rank_subjects(subject_entries)
+    blocks   = build_time_blocks(ranked_subjects, free_slots)
+    markdown = personalise_with_llm(blocks, api_key)
+    return markdown, blocks, wm.fired_rules
 
 
 def parse_blocks_to_tasks(blocks: list) -> list:
-    """Convert CSP block list → task format for progress.py."""
+    """Convert scheduler blocks to the task format for progress.py."""
     return [
         {
             "start_time":       b["start"],
             "subject":          b["subject"],
             "task_type":        b["task_type"],
             "duration_mins":    b["duration_mins"],
+            "deadline":         b.get("deadline"),
             "completed":        False,
             "rescheduled_from": None,
         }

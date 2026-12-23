@@ -1,0 +1,51 @@
+"""Runs the real Streamlit pages without a browser. The LLM is replaced, so no key is needed."""
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+SOURCE = Path(__file__).resolve().parent.parent / "source_code"
+sys.path.insert(0, str(SOURCE))
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    import progress
+
+    monkeypatch.setattr(progress, "DATA_FILE", str(tmp_path / "progress.db"))
+    monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+
+
+def open_page(name):
+    at = AppTest.from_file(str(SOURCE / "app.py"), default_timeout=30)
+    at.run()
+    at.sidebar.radio[0].set_value(name).run()
+    return at
+
+
+def click(at, label):
+    next(b for b in at.button if b.label == label).click().run()
+    assert not at.exception
+
+
+def exam(name, days):
+    due = date.today() + timedelta(days=days)
+    return {"subject": name, "task_type": "exam", "intellect": None, "preparedness": 5,
+            "deadline_obj": due, "deadline": str(due), "score": 0, "reasons": ""}
+
+
+def test_weekly_plan_saves_each_day_with_its_real_exam_date(monkeypatch):
+    import progress
+    import timetable_agent
+
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: "plan")
+    at = open_page("Timetable")
+    tomorrow = str(date.today() + timedelta(days=1))
+    at.session_state["weekly_day_config"] = {
+        tomorrow: {"subject_entries": [exam("Biology", 6)], "free_slots": ["09:00-11:00"]}}
+    next(r for r in at.radio if r.label == "Plan for").set_value("Until an exam").run()
+    click(at, "Build timetable")
+    tasks = progress.get_timetable(tomorrow)["tasks"]
+    assert {t["deadline"] for t in tasks if t["subject"] == "Biology"} == {str(date.today() + timedelta(days=6))}

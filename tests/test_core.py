@@ -81,7 +81,8 @@ def test_malformed_questions_are_dropped():
 # -- rule engine ---------------------------------------------------------------
 def entry(name, task_type="general_study", intellect="average", preparedness=None, deadline=None):
     return {"subject": name, "task_type": task_type, "intellect": intellect,
-            "preparedness": preparedness, "deadline_obj": deadline, "score": 0, "reasons": ""}
+            "preparedness": preparedness, "deadline_obj": deadline,
+            "deadline": str(deadline) if deadline else None, "score": 0, "reasons": ""}
 
 
 def test_low_quiz_average_raises_priority():
@@ -159,3 +160,54 @@ def test_new_slot_does_not_start_with_a_break():
                                ["09:00-09:50", "14:00-15:00"])
     after_second_header = blocks[[i for i, b in enumerate(blocks) if b["type"] == "slot_header"][1] + 1]
     assert after_second_header["type"] == "study"
+
+
+# -- exam dates and planned days -------------------------------------------------
+def fired(wm):
+    return [r["rule"] for r in wm.fired_rules]
+
+
+def test_exam_two_days_away_is_critical():
+    from rule_engine import run_inference
+
+    wm = run_inference([entry("Biology", "exam", None, 5, date.today() + timedelta(days=2))])
+    assert wm.get("Biology_priority") == "CRITICAL"
+    assert "exam in 2d" in wm.fired_rules[0]["reason"]
+
+
+def test_studying_today_for_a_far_exam_is_not_critical():
+    from progress import save_timetable
+    from rule_engine import run_inference
+    from timetable_agent import build_time_blocks, parse_blocks_to_tasks
+
+    exam = entry("Biology", "exam", None, 5, date.today() + timedelta(days=13))
+    tasks = parse_blocks_to_tasks(build_time_blocks([{**exam, "score": 30}], ["09:00-11:00"]))
+    save_timetable(str(date.today()), tasks)
+    assert "critical_exam" not in fired(run_inference([exam]))
+
+
+def test_deadline_list_shows_the_exam_date_not_the_study_day():
+    from progress import get_upcoming_deadlines, save_timetable
+    from timetable_agent import build_time_blocks, parse_blocks_to_tasks
+
+    exam = entry("Biology", "exam", None, 5, date.today() + timedelta(days=10))
+    tasks = parse_blocks_to_tasks(build_time_blocks([{**exam, "score": 30}], ["09:00-11:00"]))
+    save_timetable(str(date.today()), tasks)
+    save_timetable(str(date.today() + timedelta(days=1)), tasks)
+    assert [(d["subject"], d["days_away"]) for d in get_upcoming_deadlines()] == [("Biology", 10)]
+
+
+def test_weekly_plan_gets_more_urgent_as_the_deadline_nears(monkeypatch):
+    import timetable_agent
+
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: "")
+    today, due = date.today(), date.today() + timedelta(days=6)
+    config = {str(today + timedelta(days=i)): {"subject_entries": [entry("Biology", "assignment", None, 5, due)],
+                                               "free_slots": ["09:00-11:00"]} for i in (0, 4)}
+    blocks_by_day = timetable_agent.build_weekly_plan(config, due, "")[1]
+
+    def reasons(offset):
+        return [b["reasons"] for b in blocks_by_day[str(today + timedelta(days=offset))] if b["type"] == "study"][0]
+
+    assert "urgent" not in reasons(0)
+    assert "urgent" in reasons(4)
