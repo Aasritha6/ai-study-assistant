@@ -1,4 +1,4 @@
-import os
+import random
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -145,10 +145,10 @@ def test_break_after_fifty_minutes():
 
 
 def test_higher_priority_gets_more_time():
-    from timetable_agent import allocate_time
+    from timetable_agent import build_time_blocks
 
-    out = allocate_time([{"subject": "A", "score": 60}, {"subject": "B", "score": 20}], 240)
-    mins = {s["subject"]: s["allocated_mins"] for s in out}
+    mins = study_minutes(build_time_blocks([{"subject": "A", "score": 60}, {"subject": "B", "score": 20}],
+                                           ["09:00-13:00"]))
     assert mins["A"] > mins["B"] >= 20
     assert mins["A"] <= 240 * 0.6
 
@@ -211,3 +211,50 @@ def test_weekly_plan_gets_more_urgent_as_the_deadline_nears(monkeypatch):
 
     assert "urgent" not in reasons(0)
     assert "urgent" in reasons(4)
+
+
+# -- nothing dropped silently ------------------------------------------------------
+def study_minutes(blocks):
+    total = {}
+    for b in blocks:
+        if b["type"] == "study":
+            total[b["subject"]] = total.get(b["subject"], 0) + b["duration_mins"]
+    return total
+
+
+def test_four_equal_subjects_all_fit_in_two_hours():
+    from timetable_agent import build_time_blocks
+
+    blocks = build_time_blocks([{"subject": s, "score": 10} for s in "ABCD"], ["09:00-11:00"])
+    assert study_minutes(blocks) == {"A": 25, "B": 25, "C": 25, "D": 25}
+
+
+def test_subjects_that_cannot_fit_are_reported():
+    from timetable_agent import build_time_blocks, subjects_left_out
+
+    ranked = [{"subject": s, "score": 10} for s in "ABC"]
+    blocks = build_time_blocks(ranked, ["09:00-09:50"])
+    assert study_minutes(blocks) == {"A": 25, "B": 25}
+    assert subjects_left_out(ranked, blocks) == ["C"]
+
+
+def test_random_plans_never_lose_a_subject_or_skip_a_break():
+    from timetable_agent import build_time_blocks, subjects_left_out
+
+    rng = random.Random(0)
+    for _ in range(500):
+        ranked = [{"subject": f"S{i}", "score": rng.randint(5, 90)} for i in range(rng.randint(1, 7))]
+        ranked.sort(key=lambda s: s["score"], reverse=True)
+        start = datetime(2026, 1, 1, 8) + timedelta(minutes=rng.randrange(0, 120, 5))
+        end = start + timedelta(minutes=rng.randrange(15, 400, 5))
+        blocks = build_time_blocks(ranked, [f"{start:%H:%M}-{end:%H:%M}"])[1:]
+
+        placed = set(study_minutes(blocks))
+        assert placed | set(subjects_left_out(ranked, blocks)) == {s["subject"] for s in ranked}
+        assert all(b["duration_mins"] >= 20 for b in blocks if b["type"] == "study")
+        in_a_row = 0
+        for b in blocks:
+            in_a_row = in_a_row + b["duration_mins"] if b["type"] == "study" else 0
+            assert in_a_row <= 50
+        assert all(a["end"] == b["start"] for a, b in zip(blocks, blocks[1:]))
+        assert not blocks or minutes(blocks[-1]["end"]) <= minutes(f"{end:%H:%M}")

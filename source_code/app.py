@@ -55,6 +55,7 @@ defaults = {
     "free_slots": [],
     "last_timetable": None,
     "fired_rules": [],
+    "left_out": [],
     "weekly_day_config": {},
 }
 for k, v in defaults.items():
@@ -386,19 +387,23 @@ elif page == "Timetable":
                          disabled=not (ready and api_key)):
                 with st.spinner("Ranking subjects and scheduling..."):
                     if mode == "One day":
-                        markdown, blocks, fired_rules = generate_timetable(
+                        markdown, blocks, fired_rules, left_out = generate_timetable(
                             st.session_state.subject_entries, st.session_state.free_slots, api_key)
                         save_timetable(str(date.today()), parse_blocks_to_tasks(blocks), "daily")
                     else:
-                        markdown, blocks_by_day, fired_rules = build_weekly_plan(
+                        markdown, blocks_by_day, fired_rules, left_out = build_weekly_plan(
                             st.session_state.weekly_day_config, exam_date, api_key)
                         for day_str, blocks in blocks_by_day.items():
                             if not get_timetable(day_str).get("tasks"):
                                 save_timetable(day_str, parse_blocks_to_tasks(blocks), "weekly")
                 st.session_state.last_timetable = markdown
                 st.session_state.fired_rules = fired_rules
+                st.session_state.left_out = left_out
 
         with result:
+            if st.session_state.left_out:
+                st.warning("Not enough free time for: " + ", ".join(st.session_state.left_out)
+                           + ". Add free time or remove a subject.")
             if st.session_state.last_timetable:
                 st.markdown(st.session_state.last_timetable)
                 if st.session_state.fired_rules:

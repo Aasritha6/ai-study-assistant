@@ -49,3 +49,15 @@ def test_weekly_plan_saves_each_day_with_its_real_exam_date(monkeypatch):
     click(at, "Build timetable")
     tasks = progress.get_timetable(tomorrow)["tasks"]
     assert {t["deadline"] for t in tasks if t["subject"] == "Biology"} == {str(date.today() + timedelta(days=6))}
+
+
+def test_warning_names_the_subject_that_does_not_fit(monkeypatch):
+    import timetable_agent
+
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: "plan")
+    at = open_page("Timetable")
+    at.session_state["free_slots"] = ["09:00-09:50"]
+    at.session_state["subject_entries"] = [exam("Biology", 1), exam("Physics", 2), exam("History", 9)]
+    at.run()
+    click(at, "Build timetable")
+    assert any("History" in w.value for w in at.warning)
