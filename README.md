@@ -1,59 +1,83 @@
 # StudyChingu
 
-A study assistant that works from your own notes. Upload a PDF and it makes revision
-notes, answers doubts with page citations, quizzes you, and builds a study timetable
-that gives more time to the subjects your quiz results say you're weak in.
+A Streamlit study assistant that answers questions from your own notes, quizzes you, and plans your study time around your weak subjects and exam dates.
+
+![Timetable page, run without an API key](docs/timetable.png)
+
+*Timetable page without an API key, so the last column shows placeholder text instead of LLM suggestions.*
 
 Built for the AI & Knowledge Representation course (Spring 2026), IIIT Sri City.
-Live demo: https://studychingu.streamlit.app/
+Live demo: https://studychingu.streamlit.app/ (it sleeps when idle; click the button to wake it)
 
-## What's inside
+## What it does
 
-**Retrieval (`source_code/retrieval.py`).** The PDF is read page by page and split into
-sentence-aligned chunks that never cross a page, so answers can cite pages. Chunks are
-ranked with BM25, implemented from scratch: rare terms count more (idf), repeating a word
-has diminishing returns, and long chunks aren't favoured just for being long. Tasks with
-no question (notes, flashcards) use chunks sampled evenly across the whole document
-instead of only the first pages.
-
-**Quiz and flashcards.** The LLM returns JSON; `llm.py` pulls the list out even when it's
-wrapped in code fences and drops malformed questions instead of crashing mid-quiz. Wrong
-answers are saved per topic in `data/progress.json`.
-
-**Rule engine (`source_code/rule_engine.py`).** Forward chaining over working memory.
-Facts come from quiz history and what you enter (level, preparedness, deadline). Rules:
-
-| rule | fires when | effect |
-|------|-----------|--------|
-| critical_exam | exam within 2 days and average < 60% | ×2.0 time, CRITICAL |
-| weak_topic | quiz average < 60% | ×1.5 time |
-| user_override | you say you're weak | ×1.3 time, unless quiz average ≥ 80% (quiz data wins) |
-| deadline_urgency | deadline within 1 / 3 days | ×2.5 / ×1.8 time |
-| well_prepared | preparedness ≥ 8 and not CRITICAL | ×0.7 time (min ×0.5) |
-| cascade_critical | CRITICAL and weak (reads facts from earlier rules) | ×3.0 time, EMERGENCY |
-
-Every firing is logged and shown under the timetable as "why this order".
-
-**Scheduler (`source_code/timetable_agent.py`).** Free minutes are split in proportion
-to rule-engine scores (at least 20 min per subject, at most 60% to one). Then a greedy
-pass places 50-minute blocks into your free slots with a 10-minute break after 50 minutes
-and a 20-minute break after 100, splitting a subject across slots when it doesn't fit.
-The LLM only fills in *what to do* in each block; it never changes the times. If the API
-is down you still get the schedule.
-
-**Progress.** Quiz scores over time, weak topics, streak, completed vs missed tasks, and
-one-click rescheduling of a missed task to the emptiest day in the next week.
+- **Notes, doubts, quiz, flashcards:** upload a PDF or text file. Doubts are answered from the best-matching parts of your notes, and the model is asked to cite pages.
+- **Timetable:** enter your free time and subjects, for one day or for each day until an exam. It shows which rules decided the order, and warns you about subjects that don't fit.
+- **Progress:** quiz scores, weak topics, streak, upcoming deadlines, and moving a missed task to another day.
 
 ## Run it
 
+Needs Python 3.12 (the version it is tested on).
+
 ```bash
 pip install -r requirements.txt
-cp .env.example .env            # add your GROQ_API_KEY
+cp .env.example .env            # optional: add your GROQ_API_KEY
 streamlit run source_code/app.py
-pytest -q tests                 # 13 tests: retrieval, JSON parsing, rule engine, scheduler
 ```
 
-On Streamlit Cloud put the key in `.streamlit/secrets.toml` (see the `.example` file).
+Without a key, Timetable and Progress work and the other pages show an error when they call the LLM.
+On Streamlit Cloud, put the key in the app's secrets (format in `.streamlit/secrets.toml.example`).
+
+Tests need no key: `pytest -q tests`
+
+## Results
+
+From `python tests/measure_scheduler.py`. These check the scheduler only; answer and quiz quality have not been measured.
+
+| Case | Result |
+|------|--------|
+| 2 equal subjects, 2 free hours | 50 min each |
+| 3 equal subjects, 2 free hours | 50, 25 and 25 min |
+| 4 equal subjects, 2 free hours | 25 min each |
+| 5 equal subjects, 2 free hours | 4 get 25 min, the 5th is named in a warning |
+| 1000 random plans (2-6 subjects, 1-6 hours) | 847 fit every subject, 153 warned about the ones left out, 0 dropped a subject silently |
+
+## How it works
+
+**Retrieval (`retrieval.py`).** The PDF is split into sentence-aligned chunks that never cross a page, and chunks are ranked with BM25, a keyword ranking formula written out in the file. Notes and flashcards have no question to search for, so they use chunks sampled evenly across the document.
+
+**Quiz and flashcards (`quiz_engine.py`, `llm.py`).** The LLM returns JSON. `llm.py` finds the list even inside code fences and drops malformed questions. Wrong answers are saved by topic.
+
+**Rule engine (`rule_engine.py`).** A small forward-chaining engine: rules read facts, add new facts, and later rules can use them. It makes one pass in a fixed order. "Days left" counts from the day being planned, so in a multi-day plan urgency rises as the date gets closer.
+
+| rule | fires when | effect |
+|------|-----------|--------|
+| critical_exam | exam within 2 days, and average < 60% or no quiz yet | ×2.0 time, CRITICAL |
+| weak_topic | quiz average < 60% | at least ×1.5 time |
+| user_override | you say you're weak | at least ×1.3 time, unless quiz average ≥ 80% (quiz data wins) |
+| deadline_urgency | deadline within 1 / 3 days | at least ×2.5 / ×1.8 time |
+| well_prepared | preparedness ≥ 8 and not CRITICAL | ×0.7 time |
+| cascade_critical | CRITICAL and weak (uses facts from earlier rules) | ×3.0 time, EMERGENCY |
+
+**Scheduler (`timetable_agent.py`).** It is greedy: it fills your free time in ranked order and never goes back to improve an earlier choice.
+
+1. Cut the free slots into 25-minute sessions (the last one in a slot can be 20-24), keeping a 10-minute break after every 50 minutes.
+2. Give every subject one session, highest score first.
+3. Give each remaining session to the subject with the highest score per session so far. With two or more subjects, none gets more than 60% of the sessions (rounded up).
+
+The LLM then suggests what to do in each block. The tasks saved for tracking come from the scheduler, not from the LLM's text.
+
+**Progress (`progress.py`).** One SQLite row per user, holding that user's data as JSON.
+
+## Known limits
+
+- **No login.** Your first visit adds a random id to the page link, and that id is your account. Anyone with your link sees and can change your progress. If you open the site without it, you start empty.
+- On Streamlit Cloud the database is a local file, so progress can be lost when the app restarts or is redeployed.
+- If you have the same link open in two tabs and save at the same moment, the last save wins.
+- Scanned PDFs have no text to read. The app tells you, but it does not do OCR.
+- BM25 matches words, not meaning, so a question phrased very differently from your notes can miss.
+- The LLM is told to copy the times into its table, but nothing checks that it did. The Today tab always shows the scheduler's times.
+- Free slots that overlap are not merged, so they can double-book you.
 
 ## Layout
 
@@ -65,8 +89,8 @@ source_code/
   prompts.py          all prompts
   quiz_engine.py      quiz state and scoring
   rule_engine.py      forward chaining
-  timetable_agent.py  allocation + block scheduler + LLM tasks
-  progress.py         JSON progress store
+  timetable_agent.py  session sharing + greedy scheduler + LLM suggestions
+  progress.py         SQLite progress store
 tests/
 ```
 
