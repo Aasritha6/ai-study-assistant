@@ -1,12 +1,18 @@
-# Progress store: quiz sessions, weak topics and timetables in one JSON file.
+# Progress store: quiz sessions, weak topics and timetables, one SQLite row per user.
 # Read by the dashboard, the rule engine and the rescheduler.
 
 import json
 import os
+import sqlite3
+from contextlib import closing
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 
-# Single shared file for the whole project
-DATA_FILE = os.environ.get("STUDYCHINGU_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.json"))
+DATA_FILE = os.environ.get("STUDYCHINGU_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.db"))
+
+# app.py sets this at the start of every page run. Streamlit runs each visitor in a
+# separate thread, so a ContextVar keeps their ids apart where a plain global would not.
+current_user = ContextVar("current_user", default="local")
 
 WEAK_THRESHOLD   = 60
 STRONG_THRESHOLD = 80
@@ -15,22 +21,31 @@ STRONG_THRESHOLD = 80
 # INTERNAL HELPERS
 
 
+def _connect():
+    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+    conn = sqlite3.connect(DATA_FILE)
+    conn.execute("CREATE TABLE IF NOT EXISTS progress (user_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    return conn
+
+
 def _load() -> dict:
-    if not os.path.exists(DATA_FILE):
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT data FROM progress WHERE user_id = ?", (current_user.get(),)).fetchone()
+    if row is None:
         return {
             "sessions":      [],
             "weak_topics":   {},
             "timetables":    {},
             "subjects_meta": {}
         }
-    with open(DATA_FILE, "r") as f:
-        return json.load(f)
+    return json.loads(row[0])
 
 
 def _save(data: dict):
-    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
-    with open(DATA_FILE, "w") as f:
-        json.dump(data, f, indent=2, default=str)
+    with closing(_connect()) as conn:
+        conn.execute("INSERT OR REPLACE INTO progress VALUES (?, ?)",
+                     (current_user.get(), json.dumps(data, default=str)))
+        conn.commit()
 
 
 # B INTERFACE — called after every quiz submission to save results and update weak topics

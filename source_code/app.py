@@ -3,6 +3,7 @@
 Run with: streamlit run source_code/app.py
 """
 import os
+import secrets
 import sys
 from datetime import date, datetime, timedelta
 
@@ -16,7 +17,7 @@ load_dotenv()
 
 import llm  # noqa: E402
 from progress import (  # noqa: E402
-    _load, get_agent_recommendation, get_all_subjects, get_completion_rate, get_missed_tasks,
+    _load, current_user, get_agent_recommendation, get_all_subjects, get_completion_rate, get_missed_tasks,
     get_overall_average, get_scores_by_subject, get_streak, get_subject_history, get_timetable,
     get_total_sessions, get_upcoming_deadlines, get_weak_topics, mark_task_complete,
     reschedule_task, save_session, save_timetable, suggest_reschedule_slots,
@@ -29,6 +30,11 @@ from timetable_agent import (  # noqa: E402
 )
 
 st.set_page_config(page_title="StudyChingu", layout="wide")
+
+# There is no login. A random id in the page link says whose progress this is.
+if not st.query_params.get("user"):
+    st.query_params["user"] = secrets.token_urlsafe(16)
+current_user.set(st.query_params["user"])
 
 css_path = os.path.join(os.path.dirname(__file__), "..", "style.css")
 if os.path.exists(css_path):
@@ -96,7 +102,9 @@ with st.sidebar:
     page = st.radio("Go to", ["Notes", "Ask a doubt", "Quiz", "Flashcards", "Progress", "Timetable"],
                     label_visibility="collapsed")
     if not api_key:
-        st.warning("GROQ_API_KEY not set. See README.")
+        st.warning("GROQ_API_KEY not set. Timetable and Progress still work; the other pages need it.")
+    st.caption("No login: your progress belongs to this page's link. Bookmark it to come back, "
+               "and don't share it.")
 
 
 # ── notes ─────────────────────────────────────────────────────────────────────

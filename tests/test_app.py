@@ -61,3 +61,34 @@ def test_warning_names_the_subject_that_does_not_fit(monkeypatch):
     at.run()
     click(at, "Build timetable")
     assert any("History" in w.value for w in at.warning)
+
+
+def test_two_visitors_do_not_share_progress(monkeypatch):
+    import timetable_agent
+
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: "plan")
+    alice = open_page("Timetable")
+    alice.session_state["free_slots"] = ["09:00-11:00"]
+    alice.session_state["subject_entries"] = [exam("Biology", 1)]
+    alice.run()
+    click(alice, "Build timetable")
+    alice.run()
+    assert any("Biology" in c.label for c in alice.checkbox)
+
+    bob = open_page("Timetable")
+    assert not bob.checkbox
+
+
+def test_opening_the_same_link_again_brings_progress_back():
+    import progress
+
+    first = open_page("Timetable")
+    user = first.query_params["user"][0]
+    progress.current_user.set(user)
+    progress.save_timetable(str(date.today()), [{"subject": "Biology", "duration_mins": 50}])
+
+    again = AppTest.from_file(str(SOURCE / "app.py"), default_timeout=30)
+    again.query_params["user"] = user
+    again.run()
+    again.sidebar.radio[0].set_value("Timetable").run()
+    assert any("Biology" in c.label for c in again.checkbox)
