@@ -48,6 +48,7 @@ def test_weekly_plan_saves_each_day_with_its_real_exam_date(monkeypatch):
         tomorrow: {"subject_entries": [exam("Biology", 6)], "free_slots": ["09:00-11:00"]}}
     next(r for r in at.radio if r.label == "Plan for").set_value("Until an exam").run()
     click(at, "Build timetable")
+    progress.current_user.set(at.query_params["user"])
     tasks = progress.get_timetable(tomorrow)["tasks"]
     assert {t["deadline"] for t in tasks if t["subject"] == "Biology"} == {str(date.today() + timedelta(days=6))}
 
@@ -84,7 +85,7 @@ def test_opening_the_same_link_again_brings_progress_back():
     import progress
 
     first = open_page("Timetable")
-    user = first.query_params["user"][0]
+    user = first.query_params["user"]
     progress.current_user.set(user)
     progress.save_timetable(str(date.today()), [{"subject": "Biology", "duration_mins": 50}])
 
