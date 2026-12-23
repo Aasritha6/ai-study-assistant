@@ -415,7 +415,7 @@ elif page == "Timetable":
 
     with today_tab:
         today = str(date.today())
-        tasks = [t for t in get_timetable(today).get("tasks", []) if t.get("task_type") not in ("break", "slot_header")]
+        tasks = get_timetable(today).get("tasks", [])
         st.markdown(f"**{date.today().strftime('%A, %d %B')}**")
         if not tasks:
             st.caption("No plan for today yet.")
@@ -432,7 +432,7 @@ elif page == "Timetable":
 
     with missed_tab:
         day = st.date_input("Day", date.today() - timedelta(days=1), max_value=date.today())
-        missed = [t for t in get_missed_tasks(str(day)) if t.get("task_type") not in ("break", "slot_header")]
+        missed = get_missed_tasks(str(day))
         if not missed:
             st.caption(f"Nothing missed on {day.strftime('%d %b')}.")
         for t in missed:

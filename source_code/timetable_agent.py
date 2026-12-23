@@ -342,7 +342,7 @@ def generate_timetable(subject_entries: list, free_slots: list, api_key: str) ->
 
 
 def parse_blocks_to_tasks(blocks: list) -> list:
-    """Convert scheduler blocks to the task format for progress.py."""
+    """Turn study blocks into tasks for progress.py. Breaks are left out because nobody ticks them off."""
     return [
         {
             "start_time":       b["start"],
@@ -354,5 +354,5 @@ def parse_blocks_to_tasks(blocks: list) -> list:
             "rescheduled_from": None,
         }
         for b in blocks
-        if b["type"] in ("study", "break")
+        if b["type"] == "study"
     ]

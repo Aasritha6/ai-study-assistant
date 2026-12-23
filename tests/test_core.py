@@ -258,3 +258,17 @@ def test_random_plans_never_lose_a_subject_or_skip_a_break():
             assert in_a_row <= 50
         assert all(a["end"] == b["start"] for a, b in zip(blocks, blocks[1:]))
         assert not blocks or minutes(blocks[-1]["end"]) <= minutes(f"{end:%H:%M}")
+
+
+# -- streak ------------------------------------------------------------------------
+def test_finishing_every_study_task_counts_towards_the_streak():
+    from progress import get_streak, get_timetable, mark_task_complete, save_timetable
+    from timetable_agent import build_time_blocks, parse_blocks_to_tasks
+
+    yesterday = str(date.today() - timedelta(days=1))
+    blocks = build_time_blocks([{"subject": "A", "score": 10}, {"subject": "B", "score": 10}], ["09:00-11:00"])
+    save_timetable(yesterday, parse_blocks_to_tasks(blocks))
+    for task in get_timetable(yesterday)["tasks"]:
+        assert task["task_type"] != "break"
+        mark_task_complete(yesterday, task["id"])
+    assert get_streak() == 1
