@@ -92,3 +92,13 @@ def test_opening_the_same_link_again_brings_progress_back():
     again.run()
     again.sidebar.radio[0].set_value("Timetable").run()
     assert any("Biology" in c.label for c in again.checkbox)
+
+
+def test_timetable_works_without_an_api_key(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    at = open_page("Timetable")
+    at.session_state["free_slots"] = ["09:00-11:00"]
+    at.session_state["subject_entries"] = [exam("Biology", 1)]
+    at.run()
+    click(at, "Build timetable")
+    assert "| 09:00–09:50 | Biology | 50 min |" in at.session_state["last_timetable"]

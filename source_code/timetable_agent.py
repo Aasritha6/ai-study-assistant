@@ -216,7 +216,26 @@ Rules:
 """
 
 
+def plain_table(blocks: list) -> str:
+    lines = [
+        "| Time | Subject | Duration | What to do |",
+        "|------|---------|----------|------------|"
+    ]
+    for b in blocks:
+        time = f"{b['start']}–{b['end']}"
+        if b["type"] == "break":
+            lines.append(f"| {time} | Break | {b['duration_mins']} min | Rest, stretch, or drink water |")
+        elif b["type"] == "study":
+            lines.append(f"| {time} | {b['subject']} | {b['duration_mins']} min | Study {b['subject']} |")
+    return "\n".join(lines)
+
+
 def personalise_with_llm(blocks: list, api_key: str) -> str:
+    if not any(b["type"] == "study" for b in blocks):
+        return "_No study session fits. Each one needs at least 20 free minutes._"
+    if not api_key:
+        return plain_table(blocks) + "\n\n> No API key set; showing the plain schedule."
+
     weak_topics = get_weak_topics()
     prompt      = _build_prompt(blocks, weak_topics)
 
@@ -242,23 +261,7 @@ def personalise_with_llm(blocks: list, api_key: str) -> str:
         return response.choices[0].message.content
 
     except Exception as e:
-        lines = [
-            "| Time | Subject | Duration | What to do |",
-            "|------|---------|----------|------------|"
-        ]
-        for b in blocks:
-            if b["type"] == "break":
-                lines.append(
-                    f"| {b['start']}–{b['end']} | Break | {b['duration_mins']} min | Rest, stretch, or drink water |"
-                )
-            elif b["type"] == "study":
-                lines.append(
-                    f"| {b['start']}–{b['end']} | {b['subject']} | {b['duration_mins']} min | Study {b['subject']} |"
-                )
-        return (
-            "\n".join(lines) +
-            f"\n\n> LLM unavailable ({e}); showing the plain schedule."
-        )
+        return plain_table(blocks) + f"\n\n> LLM unavailable ({e}); showing the plain schedule."
 
 
 # ─────────────────────────────────────────────────────────────────────────────

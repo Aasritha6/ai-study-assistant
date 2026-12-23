@@ -392,7 +392,7 @@ elif page == "Timetable":
                 ready = any(c["free_slots"] and c["subject_entries"] for c in cfg_all.values())
 
             if st.button("Build timetable", type="primary", use_container_width=True,
-                         disabled=not (ready and api_key)):
+                         disabled=not ready):
                 with st.spinner("Ranking subjects and scheduling..."):
                     if mode == "One day":
                         markdown, blocks, fired_rules, left_out = generate_timetable(
