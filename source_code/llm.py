@@ -7,7 +7,8 @@ import re
 
 from groq import Groq
 
-MODEL = "llama-3.3-70b-versatile"
+MODEL = "openai/gpt-oss-120b"
+MAX_TOKENS = 4000  # covers the model's reasoning as well as its answer
 
 
 def get_api_key() -> str:
@@ -30,8 +31,12 @@ def complete(prompt: str, system: str = "You are a helpful study assistant.", te
         model=MODEL,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         temperature=temperature,
+        max_tokens=MAX_TOKENS,
     )
-    return response.choices[0].message.content
+    text = response.choices[0].message.content
+    if not text:
+        raise RuntimeError("The model returned an empty answer. Try again.")
+    return text
 
 
 def extract_json_list(raw: str) -> list:

@@ -13,8 +13,7 @@
 import math
 from datetime import date, datetime, timedelta
 
-import groq  # pyright: ignore[reportMissingImports]
-
+from llm import complete
 from progress import get_weak_topics, get_average_score
 from rule_engine import run_inference, working_memory_to_ranked
 
@@ -240,25 +239,10 @@ def personalise_with_llm(blocks: list, api_key: str) -> str:
     prompt      = _build_prompt(blocks, weak_topics)
 
     try:
-        client = groq.Groq(api_key=api_key)
-
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are a concise study coach. Follow instructions exactly. Output only what is asked."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.4,
-            max_tokens=1500,
+        return complete(
+            prompt,
+            system="You are a concise study coach. Follow instructions exactly. Output only what is asked.",
         )
-
-        return response.choices[0].message.content
 
     except Exception as e:
         return plain_table(blocks) + f"\n\n> LLM unavailable ({e}); showing the plain schedule."
