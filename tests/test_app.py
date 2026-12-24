@@ -127,3 +127,20 @@ def test_pdf_with_some_scanned_pages_says_how_many():
     at.sidebar.file_uploader[0].upload("mixed.pdf", pdf("Osmosis moves water.", ""), "application/pdf").run()
     assert not at.error
     assert any("1 of 2 pages had no text" in c.value for c in at.caption)
+
+
+def test_a_finished_task_stays_ticked(monkeypatch):
+    import timetable_agent
+
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: "plan")
+    at = open_page("Timetable")
+    at.session_state["free_slots"] = ["09:00-09:50"]
+    at.session_state["subject_entries"] = [exam("Biology", 1)]
+    at.run()
+    click(at, "Build timetable")
+    at.run()
+    old_key = at.checkbox[0].key
+    at.checkbox[0].check().run()
+    assert at.checkbox[0].value and at.checkbox[0].disabled
+    # The browser keeps showing the old empty box unless the finished one is a new widget.
+    assert at.checkbox[0].key != old_key

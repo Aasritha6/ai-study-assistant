@@ -326,7 +326,7 @@ elif page == "Progress":
 # ── timetable ─────────────────────────────────────────────────────────────────
 elif page == "Timetable":
     st.header("Timetable")
-    st.caption("Rule engine ranks subjects → scheduler fits them into your free slots → Llama 3.3 writes what to do in each block.")
+    st.caption("Rule engine ranks subjects → scheduler fits them into your free slots → an LLM suggests what to do in each block.")
 
     def slot_editor(slots: list, key: str) -> None:
         a, b, c = st.columns([2, 2, 1])
@@ -441,7 +441,7 @@ elif page == "Timetable":
             st.progress(done / len(tasks), text=f"{done} of {len(tasks)} done")
             for t in tasks:
                 label = f"{t.get('start_time', '')}  {t['subject']} · {t.get('duration_mins', '?')} min"
-                if st.checkbox(label, value=t.get("completed", False), key=f"chk_{t['id']}",
+                if st.checkbox(label, value=t.get("completed", False), key=f"chk_{t['id']}_{t.get('completed', False)}",
                                disabled=t.get("completed", False)):
                     if not t.get("completed"):
                         mark_task_complete(today, t["id"])
