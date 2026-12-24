@@ -1,0 +1,160 @@
+{
+ "model": "openai/gpt-oss-120b",
+ "notes": "## Transport Layer\n### Role\n- Moves data between programs on two machines.  \n- Network layer delivers packets but doesn’t know the target program; transport layer adds **port numbers**.  \n- Common ports: HTTPS 443, HTTP 80, DNS 53.  \n- A connection is identified by four values: **source address**, **source port**, **destination address**, **destination port**.\n\n## UDP\n### Characteristics\n- Simpler of the two main transport protocols.  \n- Header (8 bytes): source port, destination port, length, checksum.  \n- No connection setup – first packet can already carry data.  \n- No retransmission, no ordering, no congestion control.  \n- Suits programs where a late packet is useless (voice calls, live video) or short exchanges (DNS) that can simply retry.\n\n## TCP\n### Characteristics\n- Provides a reliable, ordered stream of bytes.  \n- Header minimum 20 bytes.  \n- Every byte gets a **sequence number**.  \n- Receiver sends an **acknowledgement number** = next byte expected.  \n- Retransmission rules:  \n  * If no ACK before timer expires → resend.  \n  * If three duplicate ACKs → **fast retransmit** (resend immediately).\n\n### Three‑Way Handshake (Connection Setup)\n\n| Step | Sender | Message | Key Information |\n|------|--------|---------|-----------------|\n| 1 | Client | SYN | Client’s initial sequence number (ISN) |\n| 2 | Server | SYN‑ACK | Server’s ISN + ACK of client’s ISN |\n| 3 | Client | ACK | Acknowledges server’s ISN |\n\n- Cost: one round‑trip before data can be sent.\n\n### Connection Teardown\n- FIN and ACK exchanged in both directions.\n\n## Flow Control & Congestion Control\n### Flow Control (Receiver Protection)\n- Each ACK carries a **receive window** (rwnd) = free buffer space at the receiver.  \n- If rwnd = 0 → sender must pause.\n\n### Congestion Control (Network Protection)\n- Sender keeps a **congestion window** (cwnd).  \n- **Slow Start**: cwnd doubles each RTT until it reaches **ssthresh** (threshold).  \n- **Congestion Avoidance**: cwnd grows ~1 segment per RTT.  \n- On packet loss:  \n  * Set ssthresh = cwnd / 2.  \n  * After timeout → cwnd = 1 segment (restart slow start).  \n  * After three duplicate ACKs → cwnd ≈ cwnd / 2 (fast recovery).\n\n### Effective Sending Limit\n- Unacknowledged bytes ≤ **min(rwnd, cwnd)**.  \n- Approximate throughput ≈ **window size / RTT**.\n\n**Example calculation**\n\n\\[\n\\text{Throughput}_{\\max} = \\frac{64{,}000\\ \\text{bytes}}{0.1\\ \\text{s}} = 640{,}000\\ \\text{bytes/s}\n\\]\n\n## Choosing Between TCP and UDP\n| Aspect | TCP | UDP |\n|--------|-----|-----|\n| Reliability | Guarantees delivery, order, retransmission | No guarantee; loss possible |\n| Speed | Slower (handshake, flow & congestion control) | Faster, lower latency |\n| Header size | ≥ 20 bytes | 8 bytes |\n| Flow / Congestion control | Built‑in | None (application must handle) |\n| Typical use | Web pages, email, file transfer | Real‑time audio/video, DNS, custom reliability (e.g., QUIC) |\n\n## QUIC (HTTP/3)\n- Runs on top of UDP.  \n- Adds its own reliability, encryption, and congestion control.  \n- Example of using UDP when speed is prioritized but reliability is still needed at the application layer.",
+ "quiz": [
+  {
+   "question": "Which of the following best explains why UDP is preferred for live video streaming over TCP?",
+   "options": {
+    "A": "UDP guarantees that all packets will arrive in order, which is essential for video frames.",
+    "B": "UDP adds a checksum that corrects corrupted packets automatically.",
+    "C": "UDP does not retransmit lost packets, so a delayed packet does not stall the stream.",
+    "D": "UDP provides flow control that matches the receiver’s buffer size."
+   },
+   "answer": "C",
+   "topic": "UDP vs. TCP for real‑time media",
+   "explanation": "Live video can tolerate occasional loss, but it cannot tolerate the delay caused by TCP’s retransmission. UDP’s lack of retransmission means a lost packet is simply skipped, keeping the stream timely."
+  },
+  {
+   "question": "During the TCP three‑way handshake, which segment contains both the SYN flag and an acknowledgement of the client’s initial sequence number?",
+   "options": {
+    "A": "The first segment sent by the client",
+    "B": "The second segment sent by the server",
+    "C": "The third segment sent by the client",
+    "D": "The final FIN segment that closes the connection"
+   },
+   "answer": "B",
+   "topic": "TCP connection establishment",
+   "explanation": "The server’s SYN‑ACK segment is the second step: it carries the server’s own SYN (its initial sequence number) and acknowledges the client’s SYN."
+  },
+  {
+   "question": "If a TCP sender’s congestion window is 32 KB and the receiver’s advertised window is 48 KB, what is the maximum amount of unacknowledged data the sender may have in flight?",
+   "options": {
+    "A": "16 KB",
+    "B": "32 KB",
+    "C": "48 KB",
+    "D": "64 KB"
+   },
+   "answer": "B",
+   "topic": "Flow control and congestion control",
+   "explanation": "The sender is limited by the smaller of the two windows. Here the congestion window (32 KB) is smaller, so at most 32 KB can be outstanding."
+  },
+  {
+   "question": "Which of the following statements correctly describes the behavior of TCP after receiving three duplicate acknowledgements?",
+   "options": {
+    "A": "The sender waits for the retransmission timer to expire before resending the missing segment.",
+    "B": "The sender immediately performs a fast retransmit of the missing segment and reduces the congestion window.",
+    "C": "The sender closes the connection because the network is considered unreliable.",
+    "D": "The sender increases the congestion window by a factor of two to compensate for the loss."
+   },
+   "answer": "B",
+   "topic": "TCP fast retransmit",
+   "explanation": "Three duplicate ACKs trigger fast retransmit: the missing segment is resent right away, and the congestion window is reduced (usually to half) to avoid further loss."
+  },
+  {
+   "question": "Assuming a round‑trip time (RTT) of 120 ms and a congestion window of 80 KB, what is the approximate maximum throughput achievable by a TCP connection?",
+   "options": {
+    "A": "0.66 MB/s",
+    "B": "6.7 MB/s",
+    "C": "0.66 KB/s",
+    "D": "8.0 KB/s"
+   },
+   "answer": "A",
+   "topic": "Throughput calculation",
+   "explanation": "Throughput ≈ window / RTT = 80 KB / 0.12 s ≈ 666 KB/s ≈ 0.66 MB/s."
+  },
+  {
+   "question": "Which of the following best characterizes the purpose of the receive window field in a TCP ACK segment?",
+   "options": {
+    "A": "It tells the sender how many bytes have been successfully delivered to the application.",
+    "B": "It indicates the maximum segment size the sender may use for the next packet.",
+    "C": "It advertises how many additional bytes the receiver can accept without overflow.",
+    "D": "It specifies the total amount of data the sender is allowed to transmit during the connection."
+   },
+   "answer": "C",
+   "topic": "TCP flow control",
+   "explanation": "The receive window advertises the remaining buffer space at the receiver, allowing the sender to avoid overrunning the receiver’s buffer."
+  },
+  {
+   "question": "During TCP’s slow‑start phase, what happens to the congestion window after each successful round‑trip without loss?",
+   "options": {
+    "A": "It remains constant until the threshold is reached.",
+    "B": "It increases by one maximum‑segment‑size (MSS) each round‑trip.",
+    "C": "It doubles each round‑trip.",
+    "D": "It is reduced to half of its previous size."
+   },
+   "answer": "C",
+   "topic": "TCP congestion control – slow start",
+   "explanation": "In slow start, the congestion window grows exponentially, doubling each RTT until it reaches the slow‑start threshold."
+  },
+  {
+   "question": "Why might an application choose to implement its own reliability mechanisms on top of UDP rather than using TCP?",
+   "options": {
+    "A": "Because UDP provides built‑in encryption that TCP lacks.",
+    "B": "Because UDP allows the application to control timing of retransmissions and ordering, which can be optimized for its specific needs.",
+    "C": "Because UDP guarantees zero packet loss, making additional reliability unnecessary.",
+    "D": "Because UDP automatically adjusts its window size based on network congestion."
+   },
+   "answer": "B",
+   "topic": "Choosing between TCP and UDP",
+   "explanation": "UDP gives the application full control over reliability, allowing custom strategies (e.g., selective retransmission) that may be more efficient for the application’s traffic pattern."
+  },
+  {
+   "question": "Which protocol is described as running on top of UDP and providing its own reliability and encryption, and is used by HTTP/3?",
+   "options": {
+    "A": "TLS",
+    "B": "SCTP",
+    "C": "QUIC",
+    "D": "ICMP"
+   },
+   "answer": "C",
+   "topic": "QUIC and HTTP/3",
+   "explanation": "QUIC is a transport protocol built on UDP that incorporates reliability, congestion control, and encryption, and it underlies HTTP/3."
+  },
+  {
+   "question": "If a TCP sender experiences a timeout after sending data, what is the typical behavior regarding its congestion window and slow‑start threshold?",
+   "options": {
+    "A": "The congestion window is set to the previous value, and the threshold is doubled.",
+    "B": "The congestion window is reset to one segment, and the threshold is set to half of the window size before the timeout.",
+    "C": "The congestion window is increased by one segment, and the threshold remains unchanged.",
+    "D": "Both the congestion window and the threshold are set to zero, forcing a connection reset."
+   },
+   "answer": "B",
+   "topic": "TCP congestion control – timeout handling",
+   "explanation": "On timeout, TCP assumes severe congestion: it reduces the slow‑start threshold to half of the current window and restarts slow start with a congestion window of one segment."
+  }
+ ],
+ "flashcards": [
+  {
+   "question": "What does the transport layer add to packets to identify the correct program on a host?",
+   "answer": "Port numbers (source and destination ports)"
+  },
+  {
+   "question": "What are the main characteristics of UDP?",
+   "answer": "Connectionless; adds ports, length, checksum; no retransmission, ordering, or congestion control; suitable for latency‑sensitive data"
+  },
+  {
+   "question": "How does TCP ensure reliable, ordered delivery?",
+   "answer": "Sequence numbers, acknowledgments, retransmission on timeout or after three duplicate ACKs (fast retransmit)"
+  },
+  {
+   "question": "What are the three steps of TCP’s three‑way handshake?",
+   "answer": "1) Client sends SYN with its initial sequence number; 2) Server replies with SYN‑ACK containing its sequence number and ACK of client’s; 3) Client sends ACK"
+  },
+  {
+   "question": "What is the difference between flow control and congestion control in TCP?",
+   "answer": "Flow control limits the sender to the receiver’s advertised window; congestion control limits the sender based on network congestion using a congestion window"
+  },
+  {
+   "question": "How is the maximum throughput of a TCP connection calculated?",
+   "answer": "Throughput ≈ (minimum of receive window and congestion window) ÷ round‑trip time"
+  },
+  {
+   "question": "When should you choose TCP over UDP?",
+   "answer": "When every byte must arrive reliably, e.g., web pages, email, file transfer"
+  },
+  {
+   "question": "What is QUIC and how does it relate to UDP?",
+   "answer": "QUIC is a transport protocol used by HTTP/3 that runs on top of UDP and adds its own reliability and encryption"
+  }
+ ]
+}

@@ -2,10 +2,12 @@
 
 Run with: streamlit run source_code/app.py
 """
+import json
 import os
 import secrets
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
@@ -15,6 +17,7 @@ from dotenv import load_dotenv
 sys.path.insert(0, os.path.dirname(__file__))
 load_dotenv()
 
+import limits  # noqa: E402
 import llm  # noqa: E402
 from progress import (  # noqa: E402
     _load, current_user, get_agent_recommendation, get_all_subjects, get_completion_rate, get_missed_tasks,
@@ -41,6 +44,8 @@ if os.path.exists(css_path):
     with open(css_path, encoding="utf-8") as f:
         st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
+SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+SAMPLE_NOTES = "transport_layer_notes.txt"
 CHART_COLORS = ["#2f5d50", "#c0843d", "#5b7fa6", "#9a4f5c", "#7a8b3a", "#6b6b6b"]
 
 defaults = {
@@ -53,6 +58,7 @@ defaults = {
     "fc_index": 0,
     "fc_flipped": False,
     "doc_name": None,
+    "upload_id": None,
     "chunks": None,
     "page_count": 0,
     "blank_pages": 0,
@@ -72,7 +78,28 @@ for k, v in defaults.items():
 api_key = llm.get_api_key()
 
 
-def ask_llm(prompt: str) -> str | None:
+def over_limit(calls: int = 1) -> bool:
+    """Counts model calls. Shows a message and returns True if the visitor may not make them."""
+    message = limits.LIMITS.take(limits.visitor_id(st.context.headers), cost=calls)
+    if message:
+        st.warning(f"{message} Timetable and Progress still work.")
+    return bool(message)
+
+
+def saved_answer(kind: str) -> str | None:
+    """Without an API key: an answer the model gave earlier for the sample notes."""
+    if st.session_state.doc_name != SAMPLE_NOTES:
+        st.info("There is no API key, so only the sample notes work here. Click \"Use sample notes\" in the sidebar.")
+        return None
+    answer = json.loads((SAMPLES / "saved_answers.json").read_text(encoding="utf-8"))[kind]
+    return answer if isinstance(answer, str) else json.dumps(answer)
+
+
+def ask_llm(prompt: str, kind: str) -> str | None:
+    if not api_key:
+        return saved_answer(kind)
+    if over_limit():
+        return None
     try:
         return llm.complete(prompt)
     except Exception as exc:  # noqa: BLE001 - show the error instead of crashing the page
@@ -80,9 +107,23 @@ def ask_llm(prompt: str) -> str | None:
         return None
 
 
+def open_document(name: str, data: bytes) -> None:
+    with st.spinner("Reading..."):
+        pages = load_pages(name, data)
+        chunks = split_into_chunks(pages)
+    if not chunks:
+        st.error(f"No text found in {name}. If it is a scan, run it through an OCR tool first.")
+        return
+    st.session_state.update(
+        doc_name=name, chunks=chunks, index=BM25(chunks),
+        page_count=len(pages), blank_pages=sum(not p.strip() for p in pages),
+        notes_output="", answer=None, flashcards=[],
+    )
+
+
 def require_document() -> None:
     if st.session_state.chunks is None:
-        st.info("Upload your notes (PDF or .txt) in the sidebar first.")
+        st.info("Upload your notes (PDF or .txt) in the sidebar first, or click \"Use sample notes\".")
         st.stop()
 
 
@@ -90,18 +131,13 @@ def require_document() -> None:
 with st.sidebar:
     st.markdown("### AI Study Assistant")
     uploaded = st.file_uploader("Your notes", type=["pdf", "txt"])
-    if uploaded and uploaded.name != st.session_state.doc_name:
-        with st.spinner("Reading..."):
-            pages = load_pages(uploaded.name, uploaded.getvalue())
-            chunks = split_into_chunks(pages)
-        if chunks:
-            st.session_state.update(
-                doc_name=uploaded.name, chunks=chunks, index=BM25(chunks),
-                page_count=len(pages), blank_pages=sum(not p.strip() for p in pages),
-                notes_output="", answer=None, flashcards=[],
-            )
-        else:
-            st.error(f"No text found in {uploaded.name}. If it is a scan, run it through an OCR tool first.")
+    if st.button("Use sample notes", width="stretch"):
+        open_document(SAMPLE_NOTES, (SAMPLES / SAMPLE_NOTES).read_bytes())
+    elif uploaded and uploaded.file_id != st.session_state.upload_id:
+        # Only a new upload counts, so an older one does not replace the sample on the next click.
+        st.session_state.upload_id = uploaded.file_id
+        open_document(uploaded.name, uploaded.getvalue())
+    st.caption("Files stay in memory and are not saved. Their text is sent to Groq to write the answers.")
     if st.session_state.chunks:
         st.caption(f"{st.session_state.doc_name} · {len(st.session_state.chunks)} chunks")
         if st.session_state.blank_pages:
@@ -111,9 +147,10 @@ with st.sidebar:
     page = st.radio("Go to", ["Notes", "Ask a doubt", "Quiz", "Flashcards", "Progress", "Timetable"],
                     label_visibility="collapsed")
     if not api_key:
-        st.warning("GROQ_API_KEY not set. Timetable and Progress still work; the other pages need it.")
+        st.warning("Demo mode: there is no API key, so no language model is called. The sample notes come with "
+                   "saved example answers.")
     st.caption("No login: your progress belongs to this page's link. Bookmark it to come back, "
-               "and don't share it.")
+               "and don't share it. On a free server, progress is lost when the server restarts.")
 
 
 # ── notes ─────────────────────────────────────────────────────────────────────
@@ -123,7 +160,7 @@ if page == "Notes":
     st.caption("Generated from the whole document, sampled evenly so later chapters aren't dropped.")
     if st.button("Generate notes", type="primary"):
         with st.spinner("Writing notes..."):
-            out = ask_llm(NOTE_MAKER_PROMPT.format(context=spread_sample(st.session_state.chunks, 15000)))
+            out = ask_llm(NOTE_MAKER_PROMPT.format(context=spread_sample(st.session_state.chunks, 15000)), "notes")
             if out:
                 st.session_state.notes_output = out
     if st.session_state.notes_output:
@@ -143,7 +180,11 @@ elif page == "Ask a doubt":
             st.session_state.answer_pages = []
         else:
             with st.spinner("Searching your notes..."):
-                st.session_state.answer = ask_llm(DOUBT_PROMPT.format(context=format_context(hits), question=question))
+                if api_key:
+                    prompt = DOUBT_PROMPT.format(context=format_context(hits), question=question)
+                    st.session_state.answer = ask_llm(prompt, "doubt")
+                else:
+                    st.session_state.answer = "The passages in your notes that match best:\n\n" + format_context(hits)
                 st.session_state.answer_pages = sorted({c.page for c, _ in hits})
     if st.session_state.answer:
         st.markdown(st.session_state.answer)
@@ -159,11 +200,11 @@ elif page == "Quiz":
 
     col1, col2 = st.columns([4, 1])
     subject = col1.text_input("Topic", placeholder="e.g. Cell division", label_visibility="collapsed")
-    if col2.button("New quiz", type="primary", use_container_width=True) and subject.strip():
+    if col2.button("New quiz", type="primary", width="stretch") and subject.strip():
         hits = st.session_state.index.search(subject, top_k=6)
         context = format_context(hits) if hits else spread_sample(st.session_state.chunks)
         with st.spinner("Writing questions..."):
-            raw = ask_llm(QUIZ_PROMPT.format(context=context))
+            raw = ask_llm(QUIZ_PROMPT.format(context=context), "quiz")
         if raw:
             try:
                 questions = llm.valid_questions(llm.extract_json_list(raw))
@@ -233,7 +274,7 @@ elif page == "Flashcards":
     require_document()
     if st.button("Make flashcards", type="primary"):
         with st.spinner("Picking key concepts..."):
-            raw = ask_llm(FLASHCARD_PROMPT.format(context=spread_sample(st.session_state.chunks)))
+            raw = ask_llm(FLASHCARD_PROMPT.format(context=spread_sample(st.session_state.chunks)), "flashcards")
         if raw:
             try:
                 cards = llm.valid_flashcards(llm.extract_json_list(raw))
@@ -254,13 +295,13 @@ elif page == "Flashcards":
             st.markdown(f"<div class='card-body'>{card['answer'] if flipped else card['question']}</div>",
                         unsafe_allow_html=True)
         c1, c2, c3 = st.columns(3)
-        if c1.button("Previous", use_container_width=True, disabled=idx == 0):
+        if c1.button("Previous", width="stretch", disabled=idx == 0):
             st.session_state.update(fc_index=idx - 1, fc_flipped=False)
             st.rerun()
-        if c2.button("Flip", use_container_width=True):
+        if c2.button("Flip", width="stretch"):
             st.session_state.fc_flipped = not flipped
             st.rerun()
-        if c3.button("Next", use_container_width=True, disabled=idx == len(cards) - 1):
+        if c3.button("Next", width="stretch", disabled=idx == len(cards) - 1):
             st.session_state.update(fc_index=idx + 1, fc_flipped=False)
             st.rerun()
 
@@ -296,7 +337,7 @@ elif page == "Progress":
                           color_discrete_sequence=CHART_COLORS)
             fig.add_hline(y=60, line_dash="dot", line_color="#9a4f5c", annotation_text="weak below 60%")
             fig.update_layout(height=280, margin=dict(l=0, r=0, t=10, b=0))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         st.subheader("Tasks, last 7 days")
         cdf = pd.DataFrame(completion).set_index("date")[["completed", "missed"]]
@@ -306,7 +347,7 @@ elif page == "Progress":
         st.subheader("Weak topics")
         if weak:
             st.dataframe(pd.DataFrame(weak, columns=["topic", "times wrong"]), hide_index=True,
-                         use_container_width=True)
+                         width="stretch")
         else:
             st.caption("None so far.")
 
@@ -400,16 +441,20 @@ elif page == "Timetable":
                         subject_editor(cfg["subject_entries"], str(day), day, exam_date)
                 ready = any(c["free_slots"] and c["subject_entries"] for c in cfg_all.values())
 
-            if st.button("Build timetable", type="primary", use_container_width=True,
+            if st.button("Build timetable", type="primary", width="stretch",
                          disabled=not ready):
+                # One model call per planned day. Over the limit, the schedule comes without suggestions.
+                calls = 1 if mode == "One day" else sum(
+                    bool(c["free_slots"] and c["subject_entries"]) for c in cfg_all.values())
+                key = "" if not api_key or over_limit(calls) else api_key
                 with st.spinner("Ranking subjects and scheduling..."):
                     if mode == "One day":
                         markdown, blocks, fired_rules, left_out = generate_timetable(
-                            st.session_state.subject_entries, st.session_state.free_slots, api_key)
+                            st.session_state.subject_entries, st.session_state.free_slots, key)
                         save_timetable(str(date.today()), parse_blocks_to_tasks(blocks), "daily")
                     else:
                         markdown, blocks_by_day, fired_rules, left_out = build_weekly_plan(
-                            st.session_state.weekly_day_config, exam_date, api_key)
+                            st.session_state.weekly_day_config, exam_date, key)
                         for day_str, blocks in blocks_by_day.items():
                             if not get_timetable(day_str).get("tasks"):
                                 save_timetable(day_str, parse_blocks_to_tasks(blocks), "weekly")

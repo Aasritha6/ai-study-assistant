@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from groq import Groq
+from groq import Groq, GroqError, RateLimitError
 
 MODEL = "openai/gpt-oss-120b"
 MAX_TOKENS = 4000  # covers the model's reasoning as well as its answer
@@ -27,12 +27,19 @@ def complete(prompt: str, system: str = "You are a helpful study assistant.", te
     key = get_api_key()
     if not key:
         raise RuntimeError("GROQ_API_KEY is not set. Put it in .env or .streamlit/secrets.toml.")
-    response = Groq(api_key=key).chat.completions.create(
-        model=MODEL,
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        temperature=temperature,
-        max_tokens=MAX_TOKENS,
-    )
+    try:
+        # The free plan limits tokens per minute; the client waits and retries.
+        response = Groq(api_key=key, max_retries=5).chat.completions.create(
+            model=MODEL,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=MAX_TOKENS,
+        )
+    # Groq's own error text names the account, so it is not shown.
+    except RateLimitError as exc:
+        raise RuntimeError("The model has reached its request limit. Try again in a minute.") from exc
+    except GroqError as exc:
+        raise RuntimeError(f"The Groq request failed ({type(exc).__name__}). Try again later.") from exc
     text = response.choices[0].message.content
     if not text:
         raise RuntimeError("The model returned an empty answer. Try again.")

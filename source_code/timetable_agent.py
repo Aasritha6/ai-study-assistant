@@ -233,7 +233,7 @@ def personalise_with_llm(blocks: list, api_key: str) -> str:
     if not any(b["type"] == "study" for b in blocks):
         return "_No study session fits. Each one needs at least 20 free minutes._"
     if not api_key:
-        return plain_table(blocks) + "\n\n> No API key set; showing the plain schedule."
+        return plain_table(blocks) + "\n\n> This is the plain schedule, without suggestions from the language model."
 
     weak_topics = get_weak_topics()
     prompt      = _build_prompt(blocks, weak_topics)

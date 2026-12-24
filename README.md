@@ -24,8 +24,7 @@ cp .env.example .env            # optional: add your GROQ_API_KEY
 streamlit run source_code/app.py
 ```
 
-Without a key, Timetable and Progress work and the other pages show an error when they call the LLM.
-On Streamlit Cloud, put the key in the app's secrets (format in `.streamlit/secrets.toml.example`).
+Without a key, the app runs in demo mode: Timetable and Progress work, "Ask a doubt" shows the best-matching passages, and the other pages show saved example answers for the sample notes in `samples/`.
 
 Tests need no key: `pytest -q tests`
 
@@ -71,7 +70,8 @@ The LLM then suggests what to do in each block. The tasks saved for tracking com
 ## Known limits
 
 - **No login.** Your first visit adds a random id to the page link, and that id is your account. Anyone with your link sees and can change your progress. If you open the site without it, you start empty.
-- On Streamlit Cloud the database is a local file, so progress can be lost when the app restarts or is redeployed.
+- The database is a local file, so on a free server progress is lost when the app restarts.
+- Model calls are limited per visitor and per day (`source_code/limits.py`). A visitor is recognised by a hash of their IP address, so people on one network share a limit.
 - If you have the same link open in two tabs and save at the same moment, the last save wins.
 - Scanned PDFs have no text to read. The app tells you, but it does not do OCR.
 - BM25 matches words, not meaning, so a question phrased very differently from your notes can miss.
