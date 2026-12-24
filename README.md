@@ -27,6 +27,19 @@ The demo runs on a free server, so the first load can take a minute.
 - **Timetable:** enter your free time and subjects, for one day or for each day until an exam. It shows which rules decided the order, and warns you about subjects that don't fit.
 - **Progress:** quiz scores, weak topics, streak, upcoming deadlines, and moving a missed task to another day.
 
+## Use your own key
+
+Nobody needs a key to try the live demo. After the free tries, the
+sample notes show saved example answers, "Ask a doubt" shows the best-matching passages, and Timetable and
+Progress still work. To carry on with the real model, open "Use your own
+key" in the sidebar and add your own Groq key. The demo's limits then don't apply, and its own key is
+never used for you, even if yours fails.
+
+Your key is kept only in your browser session's memory on the server. It is passed along as a function
+argument (`source_code/own_key.py`), and never put in a global variable, an environment variable, a shared
+cache, a log or a file. A test lets two visitors use the app at the same time and checks which key every
+request carried.
+
 ## Run it
 
 Needs Python 3.12 (the version it is tested on).

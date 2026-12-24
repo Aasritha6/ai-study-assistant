@@ -198,7 +198,19 @@ def test_limit_message_is_shown_and_the_model_is_not_called(monkeypatch):
     click(at, "Generate notes")
     click(at, "Generate notes")
     assert len(calls) == 1
-    assert "your limit of 1" in at.warning[0].value
+    limit_text = next(w.value for w in at.warning if "your limit of 1" in w.value)
+    assert "your own key" in limit_text
+    assert any("port numbers" in m.value for m in at.markdown)  # the saved example answer
+
+
+def test_over_the_limit_a_doubt_shows_the_matching_passages(monkeypatch):
+    import limits
+
+    monkeypatch.setattr(limits, "LIMITS", limits.DailyLimits("test", per_visitor=0, total=9))
+    at = open_sample_notes("Ask a doubt")
+    at.text_input[0].set_value("What is fast retransmit?")
+    click(at, "Answer")
+    assert any("This is called fast retransmit" in m.value for m in at.markdown)
 
 
 def test_timetable_over_the_limit_is_the_plain_schedule(monkeypatch):

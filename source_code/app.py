@@ -19,6 +19,7 @@ load_dotenv()
 
 import limits  # noqa: E402
 import llm  # noqa: E402
+from own_key import own_keys  # noqa: E402
 from progress import (  # noqa: E402
     _load, current_user, get_agent_recommendation, get_all_subjects, get_completion_rate, get_missed_tasks,
     get_overall_average, get_scores_by_subject, get_streak, get_subject_history, get_timetable,
@@ -46,6 +47,8 @@ if os.path.exists(css_path):
 
 SAMPLES = Path(__file__).resolve().parent.parent / "samples"
 SAMPLE_NOTES = "transport_layer_notes.txt"
+WITHOUT_MODEL = ("Until then, no language model is used: the sample notes show saved example answers, \"Ask a doubt\" "
+                 "shows the best-matching passages, and Timetable and Progress still work.")
 CHART_COLORS = ["#2f5d50", "#c0843d", "#5b7fa6", "#9a4f5c", "#7a8b3a", "#6b6b6b"]
 
 defaults = {
@@ -75,21 +78,23 @@ defaults = {
 for k, v in defaults.items():
     st.session_state.setdefault(k, v)
 
-api_key = llm.get_api_key()
-
 
 def over_limit(calls: int = 1) -> bool:
-    """Counts model calls. Shows a message and returns True if the visitor may not make them."""
+    """Counts model calls on this app's key. Shows a message and returns True if none are left."""
+    if own_key:
+        return False
     message = limits.LIMITS.take(limits.visitor_id(st.context.headers), cost=calls)
+    st.session_state.limit_message = message
     if message:
-        st.warning(f"{message} Timetable and Progress still work.")
+        st.warning(f"{message} {WITHOUT_MODEL}")
     return bool(message)
 
 
 def saved_answer(kind: str) -> str | None:
-    """Without an API key: an answer the model gave earlier for the sample notes."""
+    """Without the model: an answer it gave earlier for the sample notes."""
     if st.session_state.doc_name != SAMPLE_NOTES:
-        st.info("There is no API key, so only the sample notes work here. Click \"Use sample notes\" in the sidebar.")
+        st.info("Without the language model, this page only has examples for the sample notes. Click "
+                "\"Use sample notes\" in the sidebar, or add your own key there.")
         return None
     answer = json.loads((SAMPLES / "saved_answers.json").read_text(encoding="utf-8"))[kind]
     return answer if isinstance(answer, str) else json.dumps(answer)
@@ -98,12 +103,17 @@ def saved_answer(kind: str) -> str | None:
 def ask_llm(prompt: str, kind: str) -> str | None:
     if not api_key:
         return saved_answer(kind)
-    if over_limit():
-        return None
+    answer = None if over_limit() else call_llm(prompt)
+    return answer if answer or own_key else saved_answer(kind)
+
+
+def call_llm(prompt: str) -> str | None:
     try:
-        return llm.complete(prompt)
+        return llm.complete(prompt, api_key=api_key)
     except Exception as exc:  # noqa: BLE001 - show the error instead of crashing the page
         st.error(f"LLM call failed: {exc}")
+        if not own_key:
+            st.session_state.limit_message = "The language model can't be reached."
         return None
 
 
@@ -146,9 +156,16 @@ with st.sidebar:
 
     page = st.radio("Go to", ["Notes", "Ask a doubt", "Quiz", "Flashcards", "Progress", "Timetable"],
                     label_visibility="collapsed")
+    own_key = own_keys({"Groq": "https://console.groq.com/keys"})["Groq"]
+    api_key = own_key or llm.get_api_key()
+    if own_key:
+        st.session_state.pop("limit_message", None)
     if not api_key:
         st.warning("Demo mode: there is no API key, so no language model is called. The sample notes come with "
                    "saved example answers.")
+    elif st.session_state.get("limit_message"):
+        st.warning("No language model right now, so answers for the sample notes are saved examples. "
+                   "Add your own key above to use the real one.")
     st.caption("No login: your progress belongs to this page's link. Bookmark it to come back, "
                "and don't share it. On a free server, progress is lost when the server restarts.")
 
@@ -180,10 +197,11 @@ elif page == "Ask a doubt":
             st.session_state.answer_pages = []
         else:
             with st.spinner("Searching your notes..."):
-                if api_key:
+                st.session_state.answer = None
+                if api_key and not over_limit():
                     prompt = DOUBT_PROMPT.format(context=format_context(hits), question=question)
-                    st.session_state.answer = ask_llm(prompt, "doubt")
-                else:
+                    st.session_state.answer = call_llm(prompt)
+                if st.session_state.answer is None and not own_key:
                     st.session_state.answer = "The passages in your notes that match best:\n\n" + format_context(hits)
                 st.session_state.answer_pages = sorted({c.page for c, _ in hits})
     if st.session_state.answer:

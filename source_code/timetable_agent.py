@@ -241,6 +241,7 @@ def personalise_with_llm(blocks: list, api_key: str) -> str:
     try:
         return complete(
             prompt,
+            api_key,
             system="You are a concise study coach. Follow instructions exactly. Output only what is asked.",
         )
 

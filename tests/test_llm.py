@@ -28,7 +28,7 @@ def fake_groq(monkeypatch, answer):
 
 def test_groq_is_called_with_a_model_that_still_exists(monkeypatch):
     sent = fake_groq(monkeypatch, "hello")
-    assert llm.complete("hi") == "hello"
+    assert llm.complete("hi", "not-a-real-key") == "hello"
     # Groq shut this model down for free accounts on 16 August 2026.
     assert sent["model"] != "llama-3.3-70b-versatile"
     assert sent["max_tokens"] >= 4000
@@ -37,7 +37,7 @@ def test_groq_is_called_with_a_model_that_still_exists(monkeypatch):
 def test_an_empty_answer_is_an_error(monkeypatch):
     fake_groq(monkeypatch, None)
     with pytest.raises(RuntimeError, match="empty answer"):
-        llm.complete("hi")
+        llm.complete("hi", "not-a-real-key")
 
 
 def test_timetable_falls_back_to_the_plain_schedule_on_an_empty_answer(monkeypatch):
@@ -62,5 +62,5 @@ def groq_that_fails(monkeypatch, status):
 def test_groq_errors_are_clear_and_hide_account_details(monkeypatch, status, text):
     groq_that_fails(monkeypatch, status)
     with pytest.raises(RuntimeError, match=text) as caught:
-        llm.complete("hello")
+        llm.complete("hello", "not-a-real-key")
     assert "org_secret" not in str(caught.value)
