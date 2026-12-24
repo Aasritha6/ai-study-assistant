@@ -8,7 +8,7 @@ from contextlib import closing
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 
-DATA_FILE = os.environ.get("STUDYCHINGU_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.db"))
+DATA_FILE = os.environ.get("STUDY_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.db"))
 
 # app.py sets this at the start of every page run. Streamlit runs each visitor in a
 # separate thread, so a ContextVar keeps their ids apart where a plain global would not.

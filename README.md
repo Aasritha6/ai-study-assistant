@@ -1,4 +1,4 @@
-# StudyChingu
+# AI Study Assistant
 
 A Streamlit study assistant that answers questions from your own notes, quizzes you, and plans your study time around your weak subjects and exam dates.
 
@@ -7,7 +7,6 @@ A Streamlit study assistant that answers questions from your own notes, quizzes 
 *Timetable page without an API key, so the last column shows placeholder text instead of LLM suggestions.*
 
 Built for the AI & Knowledge Representation course (Spring 2026), IIIT Sri City.
-Live demo: https://studychingu.streamlit.app/ (it sleeps when idle; click the button to wake it)
 
 ## What it does
 
