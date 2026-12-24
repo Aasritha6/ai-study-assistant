@@ -2,13 +2,24 @@
 
 A Streamlit study assistant that answers questions from your own notes, quizzes you, and plans your study time around your weak subjects and exam dates.
 
-**Live demo:** https://ai-study-assistant-i1x3.onrender.com (on a free server, so the first load can take a minute)
+**[Live demo](https://ai-study-assistant-i1x3.onrender.com)** · [Portfolio](https://portfolio-coral-two-53.vercel.app)
 
-![Timetable page, run without an API key](docs/timetable.png)
+[![tests](https://github.com/Aasritha6/ai-study-assistant/actions/workflows/tests.yml/badge.svg)](https://github.com/Aasritha6/ai-study-assistant/actions/workflows/tests.yml)
 
-*Timetable page without an API key, so the last column shows placeholder text instead of LLM suggestions.*
+![An answer from the sample notes, with page numbers](docs/answer.png)
+
+*A question about the sample notes, answered by a real model (`openai/gpt-oss-120b` on Groq).*
 
 Built for the AI & Knowledge Representation course (Spring 2026), IIIT Sri City.
+
+## Try it in a minute
+
+The demo runs on a free server, so the first load can take a minute.
+
+1. Click "Use sample notes" in the sidebar.
+2. Go to "Ask a doubt" and ask "What is the difference between flow control and congestion control?"
+3. Go to "Quiz", type a topic such as "congestion control" and press "New quiz".
+4. Go to "Timetable", add some free time and a few subjects, and see which rules decided the order.
 
 ## What it does
 
@@ -29,6 +40,10 @@ streamlit run source_code/app.py
 Without a key, the app runs in demo mode: Timetable and Progress work, "Ask a doubt" shows the best-matching passages, and the other pages show saved example answers for the sample notes in `samples/`.
 
 Tests need no key: `pytest -q tests`
+
+![Timetable page, run without an API key](docs/timetable.png)
+
+*The timetable page without an API key, so the last column shows the plain schedule.*
 
 ## Results
 
