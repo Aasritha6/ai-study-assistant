@@ -1,0 +1,27 @@
+The transport layer
+
+The transport layer moves data between programs on two machines. The network layer below it delivers packets from one machine to another, but it does not know which program a packet belongs to. The transport layer adds port numbers for this. A web server usually listens on port 443 for HTTPS and port 80 for HTTP, and DNS uses port 53. A connection is identified by four values: source address, source port, destination address and destination port.
+
+UDP
+
+UDP is the simpler of the two main transport protocols. It adds ports, a length and a checksum to the data, and nothing else. The header is 8 bytes long. UDP sets up no connection, so the first packet can carry data. It does not resend lost packets, it does not put packets back in order, and it does not slow down when the network is busy. This suits programs where a late packet is useless, such as voice calls and live video, and short exchanges such as DNS, where the program can simply ask again.
+
+TCP
+
+TCP gives programs a reliable, ordered stream of bytes. The header is at least 20 bytes long. Every byte has a sequence number. The receiver sends back an acknowledgement number, which is the next byte it expects. If the sender gets no acknowledgement before a timer runs out, it sends the data again. If it receives three duplicate acknowledgements, it resends at once without waiting for the timer. This is called fast retransmit.
+
+The three-way handshake
+
+TCP opens a connection in three steps. First the client sends a SYN with its starting sequence number. Then the server replies with a SYN-ACK, which carries its own starting number and acknowledges the client's. Finally the client sends an ACK. The handshake costs one round trip before the client can send data. A connection is closed with FIN and ACK messages in each direction.
+
+Flow control and congestion control
+
+Flow control protects the receiver. Each acknowledgement carries a receive window, which says how many more bytes the receiver has room for. If the window is zero, the sender has to pause.
+
+Congestion control protects the network. The sender keeps a congestion window. In slow start the window doubles every round trip until it reaches a threshold. After that, congestion avoidance adds about one segment per round trip. When a packet is lost, the sender lowers the threshold to half of the current window. After a timeout it starts again from one segment, and after three duplicate acknowledgements it continues from about half.
+
+The sender may have at most min(receive window, congestion window) bytes that are not yet acknowledged. The highest throughput is therefore about window size divided by round trip time. For example, a window of 64,000 bytes and a round trip of 100 milliseconds allow at most 640,000 bytes per second.
+
+Choosing between them
+
+Use TCP when every byte must arrive, as in web pages, email and file transfer. Use UDP when speed matters more than completeness, or when the program wants to handle loss itself. QUIC, which HTTP/3 uses, is an example of the second case: it runs on top of UDP and adds its own reliability and encryption.

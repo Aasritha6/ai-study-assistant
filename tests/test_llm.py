@@ -21,7 +21,7 @@ def fake_groq(monkeypatch, answer):
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    monkeypatch.setattr(llm, "Groq", lambda api_key: client)
+    monkeypatch.setattr(llm, "Groq", lambda **kwargs: client)
     monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
     return sent
 
@@ -45,3 +45,22 @@ def test_timetable_falls_back_to_the_plain_schedule_on_an_empty_answer(monkeypat
     monkeypatch.setattr(timetable_agent, "get_weak_topics", lambda: [])
     text = timetable_agent.personalise_with_llm(BLOCKS, "not-a-real-key")
     assert "Study Maths" in text and "empty answer" in text
+
+
+def groq_that_fails(monkeypatch, status):
+    """The real Groq client, with a fake network that always answers with this status."""
+    import groq
+    import httpx
+
+    private = {"error": {"message": "Rate limit reached in organization org_secret"}}
+    network = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, json=private)))
+    monkeypatch.setenv("GROQ_API_KEY", "not-a-real-key")
+    monkeypatch.setattr(llm, "Groq", lambda **kw: groq.Groq(api_key="x", http_client=network, max_retries=0))
+
+
+@pytest.mark.parametrize("status, text", [(429, "request limit"), (500, "InternalServerError")])
+def test_groq_errors_are_clear_and_hide_account_details(monkeypatch, status, text):
+    groq_that_fails(monkeypatch, status)
+    with pytest.raises(RuntimeError, match=text) as caught:
+        llm.complete("hello")
+    assert "org_secret" not in str(caught.value)

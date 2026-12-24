@@ -144,3 +144,75 @@ def test_a_finished_task_stays_ticked(monkeypatch):
     assert at.checkbox[0].value and at.checkbox[0].disabled
     # The browser keeps showing the old empty box unless the finished one is a new widget.
     assert at.checkbox[0].key != old_key
+
+
+# -- the public demo -----------------------------------------------------------
+def open_sample_notes(page):
+    at = open_page(page)
+    click(at, "Use sample notes")
+    return at
+
+
+def test_without_a_key_the_sample_notes_show_saved_answers(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    at = open_sample_notes("Notes")
+    assert any("saved example answers" in box.value for box in at.sidebar.warning)
+    click(at, "Generate notes")
+    assert any("port numbers" in m.value for m in at.markdown)
+
+    at = open_sample_notes("Quiz")
+    at.text_input[0].set_value("TCP")
+    click(at, "New quiz")
+    assert any("Question 1 of 10" in str(p.proto) for p in at.get("progress"))
+
+    at = open_sample_notes("Flashcards")
+    click(at, "Make flashcards")
+    assert any("1/8" in c.value for c in at.caption)
+
+
+def test_without_a_key_a_doubt_shows_the_matching_passages(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    at = open_sample_notes("Ask a doubt")
+    at.text_input[0].set_value("What is fast retransmit?")
+    click(at, "Answer")
+    assert any("This is called fast retransmit" in m.value for m in at.markdown)
+
+
+def test_without_a_key_own_notes_do_not_get_the_saved_answers(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    at = open_sample_notes("Notes")
+    at.session_state["doc_name"] = "mine.txt"
+    click(at, "Generate notes")
+    assert "sample notes" in at.info[0].value
+    assert not any("port numbers" in m.value for m in at.markdown)
+
+
+def test_limit_message_is_shown_and_the_model_is_not_called(monkeypatch):
+    import limits
+    import llm
+
+    calls = []
+    monkeypatch.setattr(llm, "complete", lambda prompt, **kw: calls.append(prompt) or "# My notes")
+    monkeypatch.setattr(limits, "LIMITS", limits.DailyLimits("test", per_visitor=1, total=9))
+    at = open_sample_notes("Notes")
+    click(at, "Generate notes")
+    click(at, "Generate notes")
+    assert len(calls) == 1
+    assert "your limit of 1" in at.warning[0].value
+
+
+def test_timetable_over_the_limit_is_the_plain_schedule(monkeypatch):
+    import limits
+    import timetable_agent
+
+    keys = []
+    monkeypatch.setattr(timetable_agent, "personalise_with_llm", lambda blocks, api_key: keys.append(api_key) or "plan")
+    monkeypatch.setattr(limits, "LIMITS", limits.DailyLimits("test", per_visitor=0, total=9))
+    at = open_page("Timetable")
+    at.session_state["free_slots"] = ["09:00-11:00"]
+    at.session_state["subject_entries"] = [exam("Biology", 1)]
+    at.run()
+    click(at, "Build timetable")
+    assert keys == [""]
+    assert any("your limit" in w.value for w in at.warning)
+    assert any("Biology" in c.label for c in at.checkbox)
