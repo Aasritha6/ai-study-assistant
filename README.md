@@ -2,6 +2,8 @@
 
 A Streamlit study assistant that answers questions from your own notes, quizzes you, and plans your study time around your weak subjects and exam dates.
 
+**Live demo:** https://ai-study-assistant-i1x3.onrender.com (on a free server, so the first load can take a minute)
+
 ![Timetable page, run without an API key](docs/timetable.png)
 
 *Timetable page without an API key, so the last column shows placeholder text instead of LLM suggestions.*
