@@ -1,17 +1,18 @@
-# progress.py — Unified Progress Tracker
-# Merges quiz session tracking with timetable tracking
-# Written from scratch — no database library, plain JSON only
-#
-# save_session(subject, summary)
-# save_timetable(), get_timetable(), mark_task_complete(), etc.
-# Dashboard calls: get_weak_topics(), get_scores_by_subject(), get_streak(), etc.
+# Progress store: quiz sessions, weak topics and timetables, one SQLite row per user.
+# Read by the dashboard, the rule engine and the rescheduler.
 
 import json
 import os
+import sqlite3
+from contextlib import closing
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 
-# Single shared file for the whole project
-DATA_FILE = os.path.join(os.path.dirname(__file__), "..", "data", "progress.json")
+DATA_FILE = os.environ.get("STUDYCHINGU_DATA", os.path.join(os.path.dirname(__file__), "..", "data", "progress.db"))
+
+# app.py sets this at the start of every page run. Streamlit runs each visitor in a
+# separate thread, so a ContextVar keeps their ids apart where a plain global would not.
+current_user = ContextVar("current_user", default="local")
 
 WEAK_THRESHOLD   = 60
 STRONG_THRESHOLD = 80
@@ -20,22 +21,31 @@ STRONG_THRESHOLD = 80
 # INTERNAL HELPERS
 
 
+def _connect():
+    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+    conn = sqlite3.connect(DATA_FILE)
+    conn.execute("CREATE TABLE IF NOT EXISTS progress (user_id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    return conn
+
+
 def _load() -> dict:
-    if not os.path.exists(DATA_FILE):
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT data FROM progress WHERE user_id = ?", (current_user.get(),)).fetchone()
+    if row is None:
         return {
             "sessions":      [],
             "weak_topics":   {},
             "timetables":    {},
             "subjects_meta": {}
         }
-    with open(DATA_FILE, "r") as f:
-        return json.load(f)
+    return json.loads(row[0])
 
 
 def _save(data: dict):
-    os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
-    with open(DATA_FILE, "w") as f:
-        json.dump(data, f, indent=2, default=str)
+    with closing(_connect()) as conn:
+        conn.execute("INSERT OR REPLACE INTO progress VALUES (?, ?)",
+                     (current_user.get(), json.dumps(data, default=str)))
+        conn.commit()
 
 
 # B INTERFACE — called after every quiz submission to save results and update weak topics
@@ -78,7 +88,7 @@ def get_all_sessions():
 
 def get_weak_topics(top_n=5):
     """
-    Used by: progress page AND Person C's timetable agent.
+    Used by the progress page and the timetable agent.
     """
     data = _load()
     sorted_topics = sorted(
@@ -151,6 +161,7 @@ def save_timetable(target_date: str, tasks: list, mode: str = "daily",
                 "duration_mins":   t.get("duration_mins", 60),
                 "start_time":      t.get("start_time", ""),
                 "task_type":       t.get("task_type", "general_study"),
+                "deadline":        t.get("deadline"),
                 "completed":       False,
                 "rescheduled_from": t.get("rescheduled_from", None)
             }
@@ -292,29 +303,26 @@ def get_completion_rate(days: int = 7) -> list:
 
 
 def get_upcoming_deadlines(days_ahead: int = 14) -> list:
-    data      = _load()
+    """Exams and assignments due soon. Uses the due date saved with each task,
+    not the day the study session is planned for."""
+    due = set()  # the same exam appears once per study session, so use a set
+    for day_data in _load().get("timetables", {}).values():
+        for task in day_data.get("tasks", []):
+            if task.get("task_type") in ("exam", "assignment") and task.get("deadline"):
+                due.add((task["deadline"], task["subject"], task["task_type"]))
+
     deadlines = []
-    today     = date.today()
-
-    for date_str, day_data in data.get("timetables", {}).items():
-        try:
-            task_date = date.fromisoformat(date_str)
-        except ValueError:
-            continue
-        days_away = (task_date - today).days
+    for due_str, subject, task_type in sorted(due):
+        due_date  = date.fromisoformat(due_str)
+        days_away = (due_date - date.today()).days
         if 0 <= days_away <= days_ahead:
-            for task in day_data.get("tasks", []):
-                if task.get("task_type") in ("exam", "assignment"):
-                    urgency = "red" if days_away <= 2 else ("amber" if days_away <= 7 else "green")
-                    deadlines.append({
-                        "subject":   task["subject"],
-                        "type":      task["task_type"].title(),
-                        "date":      task_date.strftime("%d %b"),
-                        "days_away": days_away,
-                        "urgency":   urgency
-                    })
-
-    return sorted(deadlines, key=lambda x: x["days_away"])[:5]
+            deadlines.append({
+                "subject":   subject,
+                "type":      task_type.title(),
+                "date":      due_date.strftime("%d %b"),
+                "days_away": days_away,
+            })
+    return deadlines[:5]
 
 
 def get_agent_recommendation() -> str:
@@ -326,17 +334,17 @@ def get_agent_recommendation() -> str:
         d    = deadlines[0]
         weak_names = [w[0].lower() for w in weak]
         if d["subject"].lower() in weak_names:
-            return (f"⚠️ You have a {d['type']} in {d['subject']} in {d['days_away']} day(s) "
+            return (f"You have a {d['type']} in {d['subject']} in {d['days_away']} day(s) "
                     f"and quiz data flags it as weak. Today's plan will prioritise this heavily.")
-        return (f"📅 {d['subject']} {d['type']} is in {d['days_away']} day(s). "
+        return (f"{d['subject']} {d['type']} is in {d['days_away']} day(s). "
                 f"Your timetable has been adjusted to reflect this deadline.")
 
     if weak:
         names = ", ".join(w[0] for w in weak[:2])
-        return (f"📉 Quiz data shows you're struggling with {names}. "
+        return (f"Quiz data shows you're struggling with {names}. "
                 f"Your next timetable will allocate extra time here.")
 
     if streak >= 3:
-        return f"🔥 {streak}-day streak! Keep it up — consistency is the key to exam success."
+        return f"{streak}-day streak. Keep going."
 
-    return "✅ All caught up! Upload notes or run a quiz to let the agent help you plan smarter."
+    return "All caught up. Take a quiz so the planner knows what to prioritise."

@@ -1,27 +1,15 @@
-"""
-rule_engine.py — Forward Chaining Rule Engine (Person C)
+"""Forward-chaining rule engine that decides how much study time each subject gets.
 
-Directly implements Unit 5: Reasoning Fundamentals — Forward Chaining.
-
-HOW IT WORKS:
-  1. Facts are loaded from progress.json (Unit 4: Knowledge Base)
-  2. Rules are defined as condition → action pairs (Production Rules)
-  3. The engine fires rules in order, adding new facts to the working memory
-  4. Final working memory contains derived conclusions used by the timetable agent
-
-This is a simplified Rete-style forward chaining engine.
-Each rule checks a condition over the fact base and asserts new facts if true.
-
-In the viva, say:
-  "The agent uses a forward chaining inference engine. Facts from the knowledge
-   base — quiz scores, deadlines, weak topics — are matched against production
-   rules. When a rule fires, it asserts new facts into working memory, which
-   downstream rules can use. This is the classic CLIPS-style forward chaining
-   architecture described in Russell & Norvig."
+Facts come from the progress store (quiz averages, weak topics, deadlines) and
+from what the student enters (level, preparedness, deadline). Each rule checks
+its condition against working memory and, if it fires, asserts new facts there,
+mainly a time multiplier. Later rules can read facts asserted by earlier ones
+(rule_cascade_critical needs both CRITICAL and is_weak). Every firing is logged
+so the UI can show why a subject was ranked where it was.
 """
 
 from datetime import date
-from progress import get_weak_topics, get_average_score, get_upcoming_deadlines
+from progress import get_average_score
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -49,28 +37,28 @@ class WorkingMemory:
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PRODUCTION RULES — each rule is: IF condition THEN assert new fact
-# These map directly to Unit 5: Reasoning with Horn Clauses
+# Each rule is IF condition THEN assert facts (a Horn clause).
 # Each rule is a Horn clause: body → head
 # ─────────────────────────────────────────────────────────────────────────────
 
-def rule_critical_exam(wm: WorkingMemory, subject: str):
+def rule_critical_exam(wm: WorkingMemory, subject: str, task_type: str, exam_date: date, on_date: date):
     """
-    RULE: IF subject has exam AND days_until_exam <= 2 AND score < 60
+    RULE: IF subject has exam AND it is 0-2 days after on_date
+             AND (score < 60 OR no quiz taken yet)
           THEN assert CRITICAL priority
+    on_date is the day being planned, which in a weekly plan is not always today.
     """
-    avg   = get_average_score(subject)
-    deads = get_upcoming_deadlines(days_ahead=14)
+    if task_type != "exam" or exam_date is None:
+        return False
 
-    for d in deads:
-        if d["subject"].lower() == subject.lower() and d["type"] == "Exam":
-            if d["days_away"] <= 2 and (avg is None or avg < 60):
-                wm.assert_fact(f"{subject}_priority", "CRITICAL")
-                wm.assert_fact(f"{subject}_time_multiplier", 2.0)
-                wm.log_rule(
-                    "critical_exam",
-                    f"{subject}: exam in {d['days_away']}d, avg {avg or 'unknown'}%"
-                )
-                return True
+    avg       = get_average_score(subject)
+    days_left = (exam_date - on_date).days
+    if 0 <= days_left <= 2 and (avg is None or avg < 60):
+        wm.assert_fact(f"{subject}_priority", "CRITICAL")
+        wm.assert_fact(f"{subject}_time_multiplier", 2.0)
+        avg_text = "no quiz yet" if avg is None else f"avg {avg}%"
+        wm.log_rule("critical_exam", f"{subject}: exam in {days_left}d, {avg_text}")
+        return True
     return False
 
 
@@ -115,20 +103,22 @@ def rule_user_override(wm: WorkingMemory, subject: str, intellect: str):
     return False
 
 
-def rule_deadline_urgency(wm: WorkingMemory, subject: str, deadline: date):
+def rule_deadline_urgency(wm: WorkingMemory, subject: str, deadline: date, on_date: date):
     """
-    RULE: IF deadline exists AND days_until <= 3
+    RULE: IF deadline exists AND it is 0-3 days after on_date
           THEN assert URGENT and increase time multiplier
     """
     if deadline is None:
         return False
 
-    days_left = (deadline - date.today()).days
+    days_left = (deadline - on_date).days
+    if days_left < 0:
+        return False
     if days_left <= 1:
         wm.assert_fact(f"{subject}_urgent", True)
         wm.assert_fact(f"{subject}_time_multiplier",
                        max(wm.get(f"{subject}_time_multiplier", 1.0), 2.5))
-        wm.log_rule("deadline_urgency", f"{subject}: deadline TOMORROW")
+        wm.log_rule("deadline_urgency", f"{subject}: deadline {'today' if days_left == 0 else 'tomorrow'}")
         return True
     elif days_left <= 3:
         wm.assert_fact(f"{subject}_urgent", True)
@@ -177,26 +167,24 @@ def rule_cascade_critical(wm: WorkingMemory, subject: str):
 # FORWARD CHAINING ENGINE — runs all rules in order for each subject
 # ─────────────────────────────────────────────────────────────────────────────
 
-def run_inference(subjects: list) -> WorkingMemory:
+def run_inference(subjects: list, on_date: date = None) -> WorkingMemory:
+    """Run every rule once per subject, in a fixed order. on_date is the day being planned (default today)."""
     wm = WorkingMemory()
+    on_date = on_date or date.today()
 
-    # Phase 1 — assert base facts from knowledge base (progress.json)
-    weak_topics = get_weak_topics()
-    for w in weak_topics:
-        # get_weak_topics() returns (topic_name, wrong_count) tuples
-        wm.assert_fact(f"{w[0]}_quiz_avg", w[1])
-
-    # Phase 2 — fire rules for each subject
     for s in subjects:
         name         = s["subject"]
+        avg = get_average_score(name)
+        if avg is not None:
+            wm.assert_fact(f"{name}_quiz_avg", avg)
         intellect    = s.get("intellect")
         preparedness = s.get("preparedness")
         deadline     = s.get("deadline_obj")
 
-        rule_critical_exam(wm, name)
+        rule_critical_exam(wm, name, s.get("task_type"), deadline, on_date)
         rule_weak_topic(wm, name)
         rule_user_override(wm, name, intellect)
-        rule_deadline_urgency(wm, name, deadline)
+        rule_deadline_urgency(wm, name, deadline, on_date)
         rule_well_prepared(wm, name, preparedness)
         rule_cascade_critical(wm, name)
 
@@ -222,7 +210,7 @@ def _base_score(subject_entry: dict) -> float:
 def working_memory_to_ranked(subjects: list, wm: WorkingMemory) -> list:
     """
     Convert working memory facts back into the ranked subject list
-    that the CSP scheduler expects.
+    that the greedy scheduler expects.
     """
     result = []
     for s in subjects:
@@ -244,7 +232,7 @@ def _build_reason_string(subject: str, wm: WorkingMemory) -> str:
         parts.append("CRITICAL exam deadline")
     if wm.get(f"{subject}_is_weak"):
         avg = wm.get(f"{subject}_quiz_avg")
-        parts.append(f"weak topic (avg {avg}%)" if avg else "weak topic")
+        parts.append(f"weak topic (avg {avg}%)" if avg is not None else "weak topic")
     if wm.get(f"{subject}_urgent"):
         parts.append("urgent deadline")
     if wm.get(f"{subject}_self_report_overridden"):

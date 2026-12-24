@@ -1,90 +1,93 @@
-"""
-timetable_agent.py — Hybrid CSP + LLM Timetable Agent (Person C)
+"""Builds a study timetable.
 
-TRUE HYBRID ARCHITECTURE — algorithm and LLM each do what they're good at:
-
-  ALGORITHM (Python, no LLM):
-    - Priority scoring via forward chaining rule engine (rule_engine.py)
-    - Time allocation proportional to rule-engine priority score
-    - Multiple free slot support (e.g. 9–11am AND 3–5pm)
-    - Greedy CSP block placement with automatic breaks
-    - Subject splitting across multiple slots
-
-  LLM (Groq — llama-3.3-70b-versatile):
-    - Writes the specific study TASK for each block
-    - Adds targeted advice for weak topics
-    - LLM never touches times, durations, or subject order — algorithm owns all of that
-
-  WEEKLY MODE (updated):
-    - Each day has its own independently configured time slots and subjects
-    - Rule engine re-runs per day so urgency increases as exam approaches
-    - Per-day slots passed as a dict: { "2026-05-02": ["09:00-11:00", ...], ... }
-
-  RULE ENGINE INTEGRATION:
-    - calculate_priority_score() is REMOVED — rule_engine.run_inference() replaces it
-    - rank_subjects() is REMOVED — rule_engine.working_memory_to_ranked() replaces it
-    - The working memory from the rule engine carries fired-rule reasons into blocks
-    - Agent override (quiz data beats self-report) is enforced inside the rule engine
+1. rule_engine ranks subjects and gives each a priority score.
+2. cut_into_sessions cuts the free slots into 25-minute sessions, with a
+   10-minute break kept free after every 50 minutes.
+3. share_sessions gives every subject one session, then shares the rest by score.
+4. build_time_blocks fills the sessions greedily in ranked order. Subjects that
+   can't fit are returned by subjects_left_out so the UI can warn about them.
+5. The LLM suggests what to do in each block. The saved tasks come from the
+   scheduler, not from the LLM's text. If the API fails the plain schedule is shown.
 """
 
-import os
+import math
 from datetime import date, datetime, timedelta
 
-import groq  # pyright: ignore[reportMissingImports]
-
+from llm import complete
 from progress import get_weak_topics, get_average_score
 from rule_engine import run_inference, working_memory_to_ranked
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PRIORITY SCORING — now fully delegated to the rule engine
+# PRIORITY SCORING
 # ─────────────────────────────────────────────────────────────────────────────
 
-def score_and_rank_subjects(subject_entries: list) -> tuple:
+def score_and_rank_subjects(subject_entries: list, on_date: date = None) -> tuple:
     """
     Run the forward chaining rule engine over all subjects and return:
       - ranked_subjects : list of subject dicts with 'score' and 'reasons' populated
       - working_memory  : the WorkingMemory object (for UI display of fired rules)
     """
-    wm = run_inference(subject_entries)
+    wm = run_inference(subject_entries, on_date)
     ranked = working_memory_to_ranked(subject_entries, wm)
     return ranked, wm
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# TIME ALLOCATION
+# SESSIONS AND SHARING
 # ─────────────────────────────────────────────────────────────────────────────
 
-def allocate_time(ranked_subjects: list, total_available_mins: float) -> list:
+SESSION_MINS     = 25   # a subject gets whole sessions, so 25 min is its usual minimum
+MIN_SESSION_MINS = 20   # the end of a slot can hold a slightly shorter session
+STUDY_CHUNK_MINS = 50   # break after this much study in a row
+BREAK_MINS       = 10
+MAX_SHARE        = 0.60
+
+
+def cut_into_sessions(slot_start: datetime, slot_end: datetime) -> list:
     """
-    Distribute available minutes across subjects proportionally by priority score.
-    One subject can take at most 60% of total time.
-    Minimum allocation: 20 minutes. Rounded to nearest 15 minutes.
+    Cut one free slot into (start, end) study sessions, leaving a 10-minute gap
+    after every 50 minutes. Breaks are reserved here, before any subject is placed.
     """
-    total_score = sum(s["score"] for s in ranked_subjects)
-    max_mins    = total_available_mins * 0.60
+    sessions = []
+    cursor   = slot_start
+    studied  = 0
+    while True:
+        if studied == STUDY_CHUNK_MINS:
+            cursor += timedelta(minutes=BREAK_MINS)
+            studied = 0
+        mins_left = (slot_end - cursor).total_seconds() // 60
+        if mins_left < MIN_SESSION_MINS:
+            return sessions
+        length = min(SESSION_MINS, mins_left)
+        end    = cursor + timedelta(minutes=length)
+        sessions.append((cursor, end))
+        cursor   = end
+        studied += length
 
-    if total_score == 0:
-        per = total_available_mins / max(len(ranked_subjects), 1)
-        for s in ranked_subjects:
-            s["allocated_mins"] = max(20, round(per / 5) * 5)
-        return ranked_subjects
 
-    for s in ranked_subjects:
-        raw = (s["score"] / total_score) * total_available_mins
-        s["allocated_mins"] = max(20, round(min(raw, max_mins) / 15) * 15)
+def share_sessions(ranked_subjects: list, total_sessions: int) -> list:
+    """
+    Decide how many sessions each subject gets, in ranked order.
+    First everyone gets one, highest score first. Each session left over goes to the
+    subject with the highest score per session it already has. With two or more
+    subjects, none can take more than 60% of the sessions (rounded up).
+    """
+    counts = [1 if i < total_sessions else 0 for i in range(len(ranked_subjects))]
+    if not counts:
+        return counts
 
-    return ranked_subjects
+    limit = total_sessions if len(counts) == 1 else math.ceil(total_sessions * MAX_SHARE)
+    for _ in range(total_sessions - sum(counts)):
+        open_subjects = [i for i in range(len(counts)) if counts[i] < limit]
+        neediest = max(open_subjects, key=lambda i: ranked_subjects[i]["score"] / counts[i])
+        counts[neediest] += 1
+    return counts
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# PHASE 1 — CSP BLOCK BUILDER
+# BLOCK BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
-
-STUDY_CHUNK_MINS = 50
-SHORT_BREAK      = 10
-LONG_BREAK       = 20
-
 
 def _fmt(dt: datetime) -> str:
     return dt.strftime("%H:%M")
@@ -97,120 +100,74 @@ def _parse_slot(slot_str: str) -> tuple:
     return start, end
 
 
+def _block(start: datetime, end: datetime, kind: str, subject: str) -> dict:
+    return {
+        "start":         _fmt(start),
+        "end":           _fmt(end),
+        "type":          kind,
+        "subject":       subject,
+        "duration_mins": int((end - start).total_seconds() // 60),
+        "task_type":     kind,
+        "reasons":       "",
+        "deadline":      None,
+    }
+
+
 def build_time_blocks(ranked_subjects: list, free_slots: list) -> list:
     """
-    PHASE 1 — Greedy CSP scheduler with multiple free slot support.
+    Greedy scheduler: walk through the sessions in time order and give them to the
+    subjects in ranked order. It never goes back to improve an earlier choice.
     free_slots: list of strings like ['09:00-11:00', '14:00-16:00']
     """
     parsed_slots = []
     for s in free_slots:
         try:
             start, end = _parse_slot(s)
-            if end > start:
-                parsed_slots.append((start, end))
-        except Exception:
+        except ValueError:
             continue
+        if end > start:
+            parsed_slots.append((start, end))
 
-    if not parsed_slots:
-        return []
+    sessions_by_slot = [cut_into_sessions(start, end) for start, end in parsed_slots]
+    counts = share_sessions(ranked_subjects, sum(len(sessions) for sessions in sessions_by_slot))
+    queue  = [s for s, count in zip(ranked_subjects, counts) for _ in range(count)]
 
-    total_avail_mins = sum(
-        (e - s).seconds // 60 for s, e in parsed_slots
-    )
+    blocks = []
+    for (slot_start, slot_end), sessions in zip(parsed_slots, sessions_by_slot):
+        header = _block(slot_start, slot_end, "slot_header", f"Free window: {_fmt(slot_start)} – {_fmt(slot_end)}")
+        header["duration_mins"] = 0
+        blocks.append(header)
 
-    ranked_with_time = allocate_time(ranked_subjects, total_avail_mins)
-
-    chunks = []
-    for s in ranked_with_time:
-        remaining = s["allocated_mins"]
-        while remaining > 0:
-            chunk_size = min(remaining, STUDY_CHUNK_MINS)
-            chunks.append({
-                "subject":       s["subject"],
-                "duration_mins": chunk_size,
-                "task_type":     s.get("task_type", "general_study"),
-                "reasons":       s.get("reasons", ""),
-            })
-            remaining -= chunk_size
-
-    blocks            = []
-    consecutive_study = 0
-    chunk_idx         = 0
-
-    for (slot_start, slot_end) in parsed_slots:
-        cursor = slot_start
-
-        blocks.append({
-            "start":         _fmt(slot_start),
-            "end":           _fmt(slot_end),
-            "type":          "slot_header",
-            "subject":       f"Free window: {_fmt(slot_start)} – {_fmt(slot_end)}",
-            "duration_mins": 0,
-            "task_type":     "slot_header",
-            "reasons":       "",
-        })
-
-        while chunk_idx < len(chunks):
-            chunk = chunks[chunk_idx]
-            dur   = chunk["duration_mins"]
-
-            if cursor + timedelta(minutes=dur) > slot_end:
-                mins_left = (slot_end - cursor).seconds // 60
-                mins_left = (mins_left // 15) * 15
-                if mins_left >= 20:
-                    partial_end = cursor + timedelta(minutes=mins_left)
-                    blocks.append({
-                        "start":         _fmt(cursor),
-                        "end":           _fmt(partial_end),
-                        "type":          "study",
-                        "subject":       chunk["subject"],
-                        "duration_mins": mins_left,
-                        "task_type":     chunk["task_type"],
-                        "reasons":       chunk["reasons"],
-                    })
-                    cursor = partial_end
-                    consecutive_study += mins_left
-                    chunks[chunk_idx]["duration_mins"] -= mins_left
-                    if chunks[chunk_idx]["duration_mins"] <= 0:
-                        chunk_idx += 1
+        previous_end = slot_start
+        for start, end in sessions:
+            if not queue:
                 break
-
-            if consecutive_study >= STUDY_CHUNK_MINS:
-                break_dur = LONG_BREAK if consecutive_study >= STUDY_CHUNK_MINS * 2 else SHORT_BREAK
-                break_end = cursor + timedelta(minutes=break_dur)
-                if break_end > slot_end:
-                    break
-                blocks.append({
-                    "start":         _fmt(cursor),
-                    "end":           _fmt(break_end),
-                    "type":          "break",
-                    "subject":       "Break",
-                    "duration_mins": break_dur,
-                    "task_type":     "break",
-                    "reasons":       "",
-                })
-                cursor = break_end
-                consecutive_study = 0
-
-            block_end = cursor + timedelta(minutes=dur)
-            blocks.append({
-                "start":         _fmt(cursor),
-                "end":           _fmt(block_end),
-                "type":          "study",
-                "subject":       chunk["subject"],
-                "duration_mins": dur,
-                "task_type":     chunk["task_type"],
-                "reasons":       chunk["reasons"],
-            })
-            cursor = block_end
-            consecutive_study += dur
-            chunk_idx += 1
+            subject = queue.pop(0)
+            if start > previous_end:
+                blocks.append(_block(previous_end, start, "break", "Break"))
+            last = blocks[-1]
+            if last["type"] == "study" and last["subject"] == subject["subject"]:
+                last["end"] = _fmt(end)
+                last["duration_mins"] += int((end - start).total_seconds() // 60)
+            else:
+                block = _block(start, end, "study", subject["subject"])
+                block["task_type"] = subject.get("task_type", "general_study")
+                block["reasons"]   = subject.get("reasons", "")
+                block["deadline"]  = subject.get("deadline")
+                blocks.append(block)
+            previous_end = end
 
     return blocks
 
 
+def subjects_left_out(ranked_subjects: list, blocks: list) -> list:
+    """Subjects that got no study block because there wasn't enough free time."""
+    placed = {b["subject"] for b in blocks if b["type"] == "study"}
+    return [s["subject"] for s in ranked_subjects if s["subject"] not in placed]
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# PHASE 2 — GROQ PERSONALISATION
+# LLM: WHAT TO DO IN EACH BLOCK
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _build_prompt(blocks: list, weak_topics: list) -> str:
@@ -258,53 +215,41 @@ Rules:
 """
 
 
+def plain_table(blocks: list) -> str:
+    lines = [
+        "| Time | Subject | Duration | What to do |",
+        "|------|---------|----------|------------|"
+    ]
+    for b in blocks:
+        time = f"{b['start']}–{b['end']}"
+        if b["type"] == "break":
+            lines.append(f"| {time} | Break | {b['duration_mins']} min | Rest, stretch, or drink water |")
+        elif b["type"] == "study":
+            lines.append(f"| {time} | {b['subject']} | {b['duration_mins']} min | Study {b['subject']} |")
+    return "\n".join(lines)
+
+
 def personalise_with_llm(blocks: list, api_key: str) -> str:
+    if not any(b["type"] == "study" for b in blocks):
+        return "_No study session fits. Each one needs at least 20 free minutes._"
+    if not api_key:
+        return plain_table(blocks) + "\n\n> No API key set; showing the plain schedule."
+
     weak_topics = get_weak_topics()
     prompt      = _build_prompt(blocks, weak_topics)
 
     try:
-        client = groq.Groq(api_key=api_key)
-
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are a concise study coach. Follow instructions exactly. Output only what is asked."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            temperature=0.4,
-            max_tokens=1500,
+        return complete(
+            prompt,
+            system="You are a concise study coach. Follow instructions exactly. Output only what is asked.",
         )
-
-        return response.choices[0].message.content
 
     except Exception as e:
-        lines = [
-            "| Time | Subject | Duration | What to do |",
-            "|------|---------|----------|------------|"
-        ]
-        for b in blocks:
-            if b["type"] == "break":
-                lines.append(
-                    f"| {b['start']}–{b['end']} | Break | {b['duration_mins']} min | Rest, stretch, or drink water |"
-                )
-            elif b["type"] == "study":
-                lines.append(
-                    f"| {b['start']}–{b['end']} | {b['subject']} | {b['duration_mins']} min | Study {b['subject']} |"
-                )
-        return (
-            "\n".join(lines) +
-            f"\n\n> ⚠️ Groq unavailable: {e}. Showing algorithm output only."
-        )
+        return plain_table(blocks) + f"\n\n> LLM unavailable ({e}); showing the plain schedule."
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# WEEKLY MODE — updated to support per-day slots and subjects
+# WEEKLY MODE (each day has its own slots and subjects)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_weekly_plan(
@@ -321,16 +266,17 @@ def build_weekly_plan(
         "free_slots": [...]         # time slots for that specific day
       }
 
-    The rule engine re-runs per day so urgency correctly increases
-    as the exam date approaches.
+    The rule engine runs once per day with that day's date, so urgency
+    rises as a deadline gets closer.
 
-    Returns (full_markdown, all_blocks_by_date, last_working_memory)
+    Returns (full_markdown, all_blocks_by_date, fired_rules, left_out)
     """
     today     = date.today()
     days_left = max((exam_date - today).days, 1)
     output    = ""
     all_blocks = {}
-    last_wm    = None
+    fired_rules = []
+    left_out    = []
 
     for i in range(days_left):
         current_day = today + timedelta(days=i)
@@ -347,88 +293,53 @@ def build_weekly_plan(
             output += f"\n## {day_label}\n\n_No subjects or slots configured for this day._\n"
             continue
 
-        # Rule engine runs fresh per day — urgency grows as exam approaches
-        ranked_subjects, wm = score_and_rank_subjects(day_subjects)
-        last_wm = wm
+        ranked_subjects, wm = score_and_rank_subjects(day_subjects, current_day)
+        for r in wm.fired_rules:
+            fired_rules.append({"rule": r["rule"], "reason": f"{day_label}: {r['reason']}"})
 
         blocks = build_time_blocks(ranked_subjects, day_slots)
         all_blocks[date_str] = blocks
+        for name in subjects_left_out(ranked_subjects, blocks):
+            left_out.append(f"{name} ({day_label})")
 
         output += f"\n## {day_label}\n\n"
         output += personalise_with_llm(blocks, api_key)
         output += "\n"
 
-    return output, all_blocks, last_wm
+    return output, all_blocks, fired_rules, left_out
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# MAIN ENTRY POINT
+# ONE-DAY MODE
 # ─────────────────────────────────────────────────────────────────────────────
 
-def generate_timetable(
-    subject_entries: list,
-    free_slots: list,
-    mode: str,
-    api_key: str,
-    exam_date: date = None,
-    daily_config: dict = None,
-) -> tuple:
+def generate_timetable(subject_entries: list, free_slots: list, api_key: str) -> tuple:
     """
-    Full pipeline:
-      1. Run forward chaining rule engine → ranked subjects + working memory
-      2. Feed ranked subjects into CSP block builder → time blocks
-      3. Feed blocks into Groq → personalised markdown timetable
+    Plan today:
+      1. rule engine ranks the subjects
+      2. greedy scheduler turns the ranking and free slots into time blocks
+      3. the LLM suggests what to do in each block
 
-    For weekly mode, pass daily_config (dict of date → {subject_entries, free_slots}).
-    If daily_config is not provided in weekly mode, falls back to using the same
-    subject_entries and free_slots for every day (old behaviour).
-
-    Returns (markdown_string, blocks, working_memory).
+    Returns (markdown_string, blocks, fired_rules, left_out).
     """
-    if mode == "weekly" and exam_date:
-        if daily_config:
-            # New per-day configuration
-            markdown, all_blocks, wm = build_weekly_plan(daily_config, exam_date, api_key)
-            # Flatten blocks for parse_blocks_to_tasks compatibility
-            flat_blocks = []
-            for day_blocks in all_blocks.values():
-                flat_blocks.extend(day_blocks)
-            return markdown, flat_blocks, wm
-        else:
-            # Fallback: same config every day (old behaviour)
-            ranked_subjects, wm = score_and_rank_subjects(subject_entries)
-            blocks = []
-            today = date.today()
-            days_left = max((exam_date - today).days, 1)
-            output = ""
-            for i in range(days_left):
-                current_day = today + timedelta(days=i)
-                day_label   = current_day.strftime("%A, %d %B")
-                day_blocks  = build_time_blocks(ranked_subjects, free_slots)
-                output += f"\n## {day_label}\n\n"
-                output += personalise_with_llm(day_blocks, api_key)
-                output += "\n"
-                blocks.extend(day_blocks)
-            return output, blocks, wm
-    else:
-        # Daily mode — unchanged
-        ranked_subjects, wm = score_and_rank_subjects(subject_entries)
-        blocks   = build_time_blocks(ranked_subjects, free_slots)
-        markdown = personalise_with_llm(blocks, api_key)
-        return markdown, blocks, wm
+    ranked_subjects, wm = score_and_rank_subjects(subject_entries)
+    blocks   = build_time_blocks(ranked_subjects, free_slots)
+    markdown = personalise_with_llm(blocks, api_key)
+    return markdown, blocks, wm.fired_rules, subjects_left_out(ranked_subjects, blocks)
 
 
 def parse_blocks_to_tasks(blocks: list) -> list:
-    """Convert CSP block list → task format for progress.py."""
+    """Turn study blocks into tasks for progress.py. Breaks are left out because nobody ticks them off."""
     return [
         {
             "start_time":       b["start"],
             "subject":          b["subject"],
             "task_type":        b["task_type"],
             "duration_mins":    b["duration_mins"],
+            "deadline":         b.get("deadline"),
             "completed":        False,
             "rescheduled_from": None,
         }
         for b in blocks
-        if b["type"] in ("study", "break")
+        if b["type"] == "study"
     ]

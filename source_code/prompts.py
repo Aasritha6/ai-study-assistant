@@ -1,12 +1,10 @@
-# prompts.py — All LLM prompts for the Study Agent project
-# A: NOTE_MAKER_PROMPT, DOUBT_PROMPT
-# B: QUIZ_PROMPT, FLASHCARD_PROMPT
-# C: TIMETABLE_PROMPT (fallback only — main timetable uses CSP + Groq directly)
+# All LLM prompts in one place.
 
 # ──B — Quiz generation ────────────────────────────────────────────────
 
 QUIZ_PROMPT = """
-Generate EXACTLY 15 MCQs.
+Write EXACTLY 10 multiple-choice questions that test understanding of the material below,
+not just recall of single words. Each must have one clearly correct option.
 
 Return ONLY JSON:
 [
@@ -50,30 +48,27 @@ Study material:
 
 # A — Note maker ─────────────────────────────────────────────────────
 
-NOTE_MAKER_PROMPT = """You are a study notes generator. Your job is to generate clean, well-structured study notes.
+NOTE_MAKER_PROMPT = """Turn the study material below into revision notes.
 
-STRICT RULES — follow all of them:
-1. Use clear headings (##) and subheadings (###)
-2. Use bullet points for all content
-3. If a topic has a COMPARISON, LAYERS, or STEPS — embed a simple HTML table RIGHT THERE in the notes at that exact section. Do not put tables at the end.
-4. For tables use exactly this format (no markdown code blocks, write raw HTML):
-   <table><tr><th>Column A</th><th>Column B</th></tr><tr><td>value</td><td>value</td></tr></table>
-5. Only add a table if it genuinely helps understand that topic
-6. Do NOT write any explanation like "here is a table" — just put the table directly
-7. Do NOT use markdown code blocks like ```html
-8. Do NOT put any diagrams or tables at the very end — they must appear inline
+Rules:
+1. Use ## for topics and ### for subtopics, bullet points for content.
+2. Keep the original terms and definitions; reword only to make them simpler.
+3. Never skip formulas, steps of a procedure or worked examples.
+4. Where a topic compares things or has layers/steps, put a markdown table right there in that section.
+5. No introduction or closing line, just the notes.
 
-Text to convert:
+Material (page numbers in brackets):
 {context}"""
 
 # ── A — Doubt answering ────────────────────────────────────────────────
 
-DOUBT_PROMPT = """Answer this question clearly based only on the study material provided.
+DOUBT_PROMPT = """Answer the question using only the study material below.
+After each point, cite the page it came from like (p. 3).
+If the material does not cover it, say exactly: "This isn't covered in your uploaded notes."
+
 Question: {question}
 
-If the answer is not in the material, say exactly: 'This topic is not covered in your uploaded material.'
-
-Study Material:
+Material:
 {context}"""
 
 # ── C — Timetable (simple fallback prompt) ─────────────────────────────
