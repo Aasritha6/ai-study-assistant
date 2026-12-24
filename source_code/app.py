@@ -1,4 +1,4 @@
-"""StudyChingu: study assistant over your own notes.
+"""AI Study Assistant: study assistant over your own notes.
 
 Run with: streamlit run source_code/app.py
 """
@@ -29,7 +29,7 @@ from timetable_agent import (  # noqa: E402
     build_weekly_plan, generate_timetable, parse_blocks_to_tasks,
 )
 
-st.set_page_config(page_title="StudyChingu", layout="wide")
+st.set_page_config(page_title="AI Study Assistant", layout="wide")
 
 # There is no login. A random id in the page link says whose progress this is.
 if not st.query_params.get("user"):
@@ -88,7 +88,7 @@ def require_document() -> None:
 
 # ── sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.markdown("### StudyChingu")
+    st.markdown("### AI Study Assistant")
     uploaded = st.file_uploader("Your notes", type=["pdf", "txt"])
     if uploaded and uploaded.name != st.session_state.doc_name:
         with st.spinner("Reading..."):
